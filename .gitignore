@@ -17,7 +17,13 @@ node_modules/
 dist/
 .vite/
 
+# ---- Blockchain build artifacts ----
+blockchain/artifacts/
+blockchain/cache/
+blockchain/deployed.json
+
 # ---- Local data & logs ----
+backend/data/*.csv
 *.db
 *.log
 

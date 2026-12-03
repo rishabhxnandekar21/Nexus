@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.audit import audited
 from app.database import get_db
+from app.events import bus
 from app.graph import can_see_entity, entity_scope, relationship_scope
 from app.models import Agency, Entity, Relationship, User
 from app.schemas import (
@@ -17,6 +18,8 @@ from app.schemas import (
     EntityDetailOut,
     EntityOut,
     EntitySearchResult,
+    EntityUpdate,
+    RelationshipCreate,
     RelationshipOut,
 )
 
@@ -43,6 +46,8 @@ def _entity_out(entity: Entity, agency_code: str) -> EntityOut:
         agency_code=agency_code,
         source_ref=entity.source_ref,
         is_shared=entity.is_shared,
+        latitude=entity.latitude,
+        longitude=entity.longitude,
         created_at=entity.created_at,
     )
 
@@ -56,7 +61,11 @@ def search_entities(
     db: Session = Depends(get_db),
 ) -> list[EntitySearchResult]:
     """Agency-scoped search. F4: case-insensitive partial match on name."""
-    stmt = select(Entity, Agency.code).join(Agency, Agency.id == Entity.agency_id)
+    stmt = (
+        select(Entity, Agency.code)
+        .join(Agency, Agency.id == Entity.agency_id)
+        .where(Entity.is_deleted.is_(False))
+    )
     scope = entity_scope(user)
     if scope is not None:
         stmt = stmt.where(scope)
@@ -176,8 +185,96 @@ def create_entity(
         agency_id=user.agency_id,
         source_ref=payload.source_ref,
         is_shared=payload.is_shared,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
     )
     db.add(entity)
     db.commit()
     db.refresh(entity)
+    bus.publish("entity_created", {"entity_id": entity.id, "entity_type": entity.entity_type})
     return _entity_out(entity, agency.code)
+
+
+@router.patch("/{entity_id}", response_model=EntityOut)
+def update_entity(
+    entity_id: int,
+    payload: EntityUpdate,
+    user: User = Depends(audited("update", "entity")),
+    db: Session = Depends(get_db),
+) -> EntityOut:
+    """Update an entity's fields or coordinates dynamically."""
+    if not can_see_entity(db, user, entity_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {entity_id}")
+    entity = db.get(Entity, entity_id)
+    if entity is None or entity.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {entity_id}")
+    if user.role != "admin" and entity.agency_id != user.agency_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="cannot modify another agency's entity")
+
+    for field in ("name", "attributes", "source_ref", "is_shared", "latitude", "longitude"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(entity, field, val)
+    db.commit()
+    db.refresh(entity)
+    agency = db.get(Agency, entity.agency_id)
+    bus.publish("entity_updated", {"entity_id": entity.id})
+    return _entity_out(entity, agency.code if agency else "?")
+
+
+@router.delete("/{entity_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_entity(
+    entity_id: int,
+    user: User = Depends(audited("delete", "entity", admin=True)),
+    db: Session = Depends(get_db),
+) -> None:
+    """Soft-delete an entity (preserves audit trail integrity)."""
+    entity = db.get(Entity, entity_id)
+    if entity is None or entity.is_deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {entity_id}")
+    entity.is_deleted = True
+    db.commit()
+    bus.publish("entity_deleted", {"entity_id": entity_id})
+
+
+@router.post("/relationships", response_model=RelationshipOut, status_code=status.HTTP_201_CREATED)
+def create_relationship(
+    payload: RelationshipCreate,
+    user: User = Depends(audited("create", "relationship")),
+    db: Session = Depends(get_db),
+) -> RelationshipOut:
+    """Create a dated relationship between two visible entities."""
+    for eid in (payload.src_entity_id, payload.dst_entity_id):
+        if not can_see_entity(db, user, eid):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
+    rel = Relationship(
+        src_entity_id=payload.src_entity_id,
+        dst_entity_id=payload.dst_entity_id,
+        rel_type=payload.rel_type,
+        confidence=payload.confidence,
+        weight=payload.weight,
+        valid_from=payload.valid_from,
+        valid_to=payload.valid_to,
+        source_case=payload.source_case,
+        agency_id=user.agency_id,
+    )
+    db.add(rel)
+    db.commit()
+    db.refresh(rel)
+    src = db.get(Entity, rel.src_entity_id)
+    dst = db.get(Entity, rel.dst_entity_id)
+    agency = db.get(Agency, rel.agency_id)
+    bus.publish("relationship_created", {"relationship_id": rel.id})
+    return RelationshipOut(
+        id=rel.id,
+        src_entity_id=rel.src_entity_id,
+        src_name=src.name if src else str(rel.src_entity_id),
+        dst_entity_id=rel.dst_entity_id,
+        dst_name=dst.name if dst else str(rel.dst_entity_id),
+        rel_type=rel.rel_type,
+        confidence=rel.confidence,
+        valid_from=rel.valid_from,
+        valid_to=rel.valid_to,
+        source_case=rel.source_case,
+        agency_code=agency.code if agency else "?",
+    )

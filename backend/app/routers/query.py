@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app import llm
+from app import analysis, llm
 from app.audit import audited
 from app.database import get_db
 from app.graph import build_graph, can_see_entity, entity_scope, relationship_scope
-from app.models import Agency, Entity, Relationship, User
+from app.models import Agency, CaseFile, Entity, Relationship, User
+from app.patterns import detect_and_store_patterns
 from app.schemas import (
     BriefRequest,
     BriefResponse,
@@ -111,6 +112,91 @@ def natural_language(
         entity_ids=[e.id for e in matches],
         from_cache=from_cache,
     )
+
+
+@router.post("/chat")
+def investigative_chat(
+    payload: NLQueryRequest,
+    user: User = Depends(audited("chat_query", "query")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Data-aware investigative chatbot: searches entities, cases, case files, patterns, and common links."""
+    q = payload.question.strip()
+    q_lower = q.lower()
+
+    # 1. Search matching entities/cases via scoped filters + keyword fallback
+    filters, interpretation, from_cache = llm.interpret(q)
+    matches = _run_filters(db, user, filters) if filters else []
+    if not matches:
+        words = [w for w in q.replace("?", "").split() if len(w) >= 3]
+        if words:
+            stmt = select(Entity).where(Entity.is_deleted.is_(False))
+            scope = entity_scope(user)
+            if scope is not None:
+                stmt = stmt.where(scope)
+            stmt = stmt.where(or_(*[Entity.name.ilike(f"%{w}%") for w in words[:4]])).limit(15)
+            matches = list(db.scalars(stmt).all())
+
+    # 2. Search uploaded case files text
+    file_hits = []
+    if len(q) >= 3:
+        f_stmt = select(CaseFile).where(CaseFile.raw_text.ilike(f"%{q[:60]}%")).limit(5)
+        if user.role != "admin":
+            f_stmt = f_stmt.where(CaseFile.agency_id == user.agency_id)
+        file_hits = [
+            {"id": f.id, "case_entity_id": f.case_entity_id, "filename": f.filename}
+            for f in db.scalars(f_stmt).all()
+        ]
+
+    # 3. Check if user asked about patterns or common links
+    pattern_hits = []
+    if any(k in q_lower for k in ("pattern", "hotspot", "accident", "cluster", "trend")):
+        pattern_hits = detect_and_store_patterns(db, user)[:4]
+
+    common_info = None
+    if len(matches) >= 2 and any(k in q_lower for k in ("link", "connect", "common", "between", "root", "probab")):
+        graph = build_graph(db, user)
+        common_info = analysis.connect_probability(graph, matches[0].id, matches[1].id)
+
+    citations = [
+        {"id": e.id, "name": e.name, "entity_type": e.entity_type, "source_ref": e.source_ref}
+        for e in matches[:8]
+    ]
+
+    parts = []
+    if matches:
+        parts.append(
+            f"Found {len(matches)} matching record(s): "
+            + ", ".join(f"{e.name} ({e.entity_type} #{e.id})" for e in matches[:5])
+            + "."
+        )
+    if file_hits:
+        parts.append(
+            "Matched uploaded case file(s): "
+            + ", ".join(f"{f['filename']} (Case #{f['case_entity_id']})" for f in file_hits)
+            + "."
+        )
+    if common_info:
+        pct = round(common_info["probability"] * 100, 1)
+        parts.append(
+            f"Estimated connection probability between {matches[0].name} and {matches[1].name}: {pct}%."
+        )
+    if pattern_hits:
+        parts.append(
+            "Detected patterns: " + "; ".join(p["title"] for p in pattern_hits) + "."
+        )
+    if not parts:
+        parts.append("No matching cases, people, or documents were found in your agency scope.")
+
+    return {
+        "answer": " ".join(parts),
+        "interpretation": interpretation,
+        "citations": citations,
+        "file_hits": file_hits,
+        "patterns": pattern_hits,
+        "connection": common_info,
+        "from_cache": from_cache,
+    }
 
 
 def _facts(db: Session, user: User, entity: Entity) -> str:

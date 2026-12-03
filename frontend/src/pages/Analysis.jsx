@@ -1,4 +1,5 @@
 import AnalysisPanel from '../components/AnalysisPanel'
+import ConnectAndPatterns from '../components/ConnectAndPatterns'
 import NLQueryBox from '../components/NLQueryBox'
 
 /** Hosts the two tools for interrogating the network: asking a question in plain
@@ -32,6 +33,10 @@ export default function Analysis() {
           </p>
         </header>
         <AnalysisPanel />
+      </section>
+
+      <section className="space-y-4">
+        <ConnectAndPatterns />
       </section>
     </div>
   )

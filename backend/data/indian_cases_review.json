@@ -1,0 +1,281 @@
+{
+  "total_source_entities": 24,
+  "cases": [
+    {
+      "case_title": "FIR/2024/IN-0101 \u2014 Cross-Border Shell & Sanctions Link",
+      "crime_type": "financial_fraud",
+      "agency": "GJ_POLICE",
+      "city": "Ahmedabad",
+      "latitude": 23.0225,
+      "longitude": 72.5714,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-2BRneyVSMRtubqeuT4Q6iy",
+          "name": "Kumar Dheeraj",
+          "schema": "Person",
+          "birth_date": "1972-02-11",
+          "aliases": "Kumar Dkhiradzh;\u041a\u0443\u043c\u0430\u0440 \u0414\u0445\u0456\u0440\u0430\u0434\u0436",
+          "programs": "Ukraine NSDC State Register of Sanctions"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-2FZXtG7f43dq6ML3kRXpXh",
+          "name": "Elvegard Shipping Ltd",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-2PDHiXVbRvXqMkuoJmLbxh",
+          "name": "Agrim Aviation Private Limited",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "Ahrim Avieishn Praivat Limited;\u0410\u0433\u0440\u0456\u043c \u0410\u0432\u0456\u0435\u0439\u0448\u043d \u041f\u0440\u0430\u0439\u0432\u0430\u0442 \u041b\u0456\u043c\u0456\u0442\u0435\u0434",
+          "programs": "EU Council Official Journal Sanctioned Entities;Switzerland SECO Sanctions/Embargoes;US Trade Consolidated Screening List (CSL);Ukraine NSDC State Register of Sanctions"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-33incwPu4vJ4PXD3Svu8Sm",
+          "name": "Malhotra Vikas Kumar",
+          "schema": "Person",
+          "birth_date": "1981-08-01",
+          "aliases": "Malkhotra Vikas Kumar;\u041c\u0430\u043b\u0445\u043e\u0442\u0440\u0430 \u0412\u0456\u043a\u0430\u0441 \u041a\u0443\u043c\u0430\u0440",
+          "programs": "Ukraine NSDC State Register of Sanctions"
+        }
+      ]
+    },
+    {
+      "case_title": "FIR/2024/IN-0204 \u2014 Port Logistics &PEP Network Review",
+      "crime_type": "pep_disclosure",
+      "agency": "GJ_POLICE",
+      "city": "Mumbai",
+      "latitude": 19.076,
+      "longitude": 72.8777,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-3YZ6aYzLaf7ogQQGiBcmZn",
+          "name": "SHREEGEE IMPEX PRIVATE LIMITED",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "Darwin Plus",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-3mq6QX8tKPkRV6e5Tg76i9",
+          "name": "TMSD GLOBAL PRIVATE LIMITED",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-3zF53CPraWa6iSofQULaEY",
+          "name": "VISHNU INC.",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-42E5e37FVH3qbdw9NPpGUc",
+          "name": "Cosmos Lines Inc",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        }
+      ]
+    },
+    {
+      "case_title": "CDR/2024/IN-0312 \u2014 Telecom Roaming & Financial Intermediary",
+      "crime_type": "telecom_intercept",
+      "agency": "TELECOM",
+      "city": "Delhi",
+      "latitude": 28.6139,
+      "longitude": 77.209,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4DzvHiMGc6UyShcu5Szy9m",
+          "name": "Singh Surjit",
+          "schema": "Person",
+          "birth_date": "1980-01-06",
+          "aliases": "Sinhkh Surdzhit;\u0421\u0456\u043d\u0433\u0445 \u0421\u0443\u0440\u0434\u0436\u0456\u0442",
+          "programs": "Ukraine NSDC State Register of Sanctions"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4JuwnjNXeed8hxUY7oq7QA",
+          "name": "ALCHEMICAL SOLUTIONS PRIVATE LIMITED",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "CHEMFORM TRADING PRIVATE LIMITED",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4bvgxgXq6HTTZsSiLJoTTM",
+          "name": "Kotwal Vijay Bahadur Singh",
+          "schema": "Person",
+          "birth_date": "1975-08-12",
+          "aliases": "Kotval Vidzhai Bakhadur Sinhkh;\u041a\u043e\u0442\u0432\u0430\u043b \u0412\u0456\u0434\u0436\u0430\u0439 \u0411\u0430\u0445\u0430\u0434\u0443\u0440 \u0421\u0456\u043d\u0433\u0445",
+          "programs": "Ukraine NSDC State Register of Sanctions"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4mikRBZkpii7DpLbiNs2eB",
+          "name": "Harishyam Hariharan Chundakattil",
+          "schema": "Person",
+          "birth_date": "1976-05-31",
+          "aliases": "CHUNDAKATTIL, Harishyam Hariharan",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        }
+      ]
+    },
+    {
+      "case_title": "RTO/2024/IN-0418 \u2014 Highway Accident & Fleet Ownership Trace",
+      "crime_type": "accident_report",
+      "agency": "RTO",
+      "city": "Surat",
+      "latitude": 21.1702,
+      "longitude": 72.8311,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4ngU4gLxDzn77iKggRo6XA",
+          "name": "FRION SHIP MANAGEMENT LLP",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "UK FCDO Sanctions List"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4p2o224xyP6Ye8ZKNiFWCZ",
+          "name": "Emsystech",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4rMevK8oWhZDJQHAQjTRzD",
+          "name": "Maiwand Beverages Limited",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-4rkELMR75sKZJBYMBzjo7R",
+          "name": "Zulfikar Hussain Rizvi SAYED",
+          "schema": "Person",
+          "birth_date": "1965-11-11",
+          "aliases": "SAYED, Zulfikar Hussain Rizvi",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        }
+      ]
+    },
+    {
+      "case_title": "FIR/2025/IN-0509 \u2014 Hawala & Sanctioned Entity Overlap",
+      "crime_type": "money_laundering",
+      "agency": "GJ_POLICE",
+      "city": "Vadodara",
+      "latitude": 22.3072,
+      "longitude": 73.1812,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5E8k9rmMAfgTg3vHrJRqKY",
+          "name": "Sudhir Kumar",
+          "schema": "Person",
+          "birth_date": "1984-11-15",
+          "aliases": "KUMAR, Sudhir",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5VYs6avaxvnoLpZ7UtWGp4",
+          "name": "Rakesh Taraknath PANDEY",
+          "schema": "Person",
+          "birth_date": "1991-03-13",
+          "aliases": "",
+          "programs": "UK FCDO Sanctions List"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5YjFthZ4Kg383b8kHhXw3V",
+          "name": "Varun PULA",
+          "schema": "Person",
+          "birth_date": "1993-12-23",
+          "aliases": "PULA, Varun",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5ZPFTz8KywHyLYAGXFQ8eL",
+          "name": "PAARICHEM RESOURCES LLP",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        }
+      ]
+    },
+    {
+      "case_title": "RTO/2025/IN-0615 \u2014 Commercial Carrier Cluster Incident",
+      "crime_type": "accident_report",
+      "agency": "RTO",
+      "city": "Bengaluru",
+      "latitude": 12.9716,
+      "longitude": 77.5946,
+      "referenced_source_entities": [
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5kZEE8KXBDyVaSRteWS7Up",
+          "name": "PP SOFTTECH PRIVATE LIMITED",
+          "schema": "Organization",
+          "birth_date": null,
+          "aliases": "",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-5tXVkrAPrxv9oSuKtfT5xU",
+          "name": "Elyas Jafer Tambe",
+          "schema": "Person",
+          "birth_date": "1974-12-25",
+          "aliases": "Elyas Tambe;TAMBE, Elyas Jafer",
+          "programs": "US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-6MHMUzVjWoDiyaRsnQ6gkD",
+          "name": "Swaroop Jayantilal Bagrecha",
+          "schema": "Person",
+          "birth_date": "1983-04-30",
+          "aliases": "BAGRECHA, Swaroop Jayantilal",
+          "programs": "Taiwan Strategic High-Tech Commodities Entity List;US OFAC Specially Designated Nationals (SDN) List;US Trade Consolidated Screening List (CSL)"
+        },
+        {
+          "source_dataset": "opensanctions_sanctions",
+          "source_id": "NK-6Pi6XCMtSxSc4Z6BpqYXoy",
+          "name": "Moses Adrian",
+          "schema": "Person",
+          "birth_date": "1960-10-15",
+          "aliases": "Mozes Adrian;\u041c\u043e\u0437\u0435\u0441 \u0410\u0434\u0440\u0456\u0430\u043d",
+          "programs": "Ukraine NSDC State Register of Sanctions"
+        }
+      ]
+    }
+  ]
+}

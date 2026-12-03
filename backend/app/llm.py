@@ -30,7 +30,7 @@ CACHE_PATH = Path(__file__).resolve().parent / "demo_cache.json"
 ENTITY_TYPES = ("person", "vehicle", "location", "phone", "organization", "crime_event")
 REL_TYPES = ("co_accused", "called", "owns", "registered_at", "present_at",
              "family_of", "transacted_with", "suspect_in", "witness_in")
-AGENCY_CODES = ("GJ_POLICE", "TELECOM", "RTO")
+AGENCY_CODES = ("CENTRAL_BUREAU", "TELECOM", "RTO")
 
 FILTER_KEYS = ("entity_types", "rel_types", "name_contains", "date_from",
                "date_to", "agency_codes")
@@ -98,15 +98,31 @@ def clean_filters(raw: dict) -> dict:
 
 
 def available() -> bool:
-    return bool(settings.llm_api_key)
+    return bool(settings.llm_api_key or settings.ollama_url)
+
+
+def _call_ollama(prompt: str) -> str:
+    import json as _json
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{settings.ollama_url.rstrip('/')}/api/generate",
+        data=_json.dumps({"model": settings.ollama_model, "prompt": prompt, "stream": False}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return _json.loads(resp.read().decode()).get("response", "")
 
 
 def _call_gemini(prompt: str) -> str:
-    """One call, no retries. A retry loop just makes a dead network slower."""
+    """Call Gemini (gemini-2.5-flash by default) or local Ollama if configured."""
+    if settings.ollama_url and not settings.llm_api_key:
+        return _call_ollama(prompt)
+
     import google.generativeai as genai
 
     genai.configure(api_key=settings.llm_api_key)
-    model = genai.GenerativeModel("gemini-1.5-flash")
+    model = genai.GenerativeModel(settings.llm_model)
     return model.generate_content(prompt).text
 
 

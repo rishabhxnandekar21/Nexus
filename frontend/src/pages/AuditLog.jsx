@@ -152,8 +152,8 @@ export default function AuditLog() {
         </Notice>
       ) : (
         <section className="overflow-x-auto rounded-lg border border-slate-700">
-          <table className="w-full min-w-[46rem] text-left text-sm">
-            <thead className="bg-slate-800 text-xs uppercase tracking-wide text-slate-400">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-800 uppercase tracking-wide text-slate-400">
               <tr>
                 <th className="px-3 py-2">Seq</th>
                 <th className="px-3 py-2">Time (UTC)</th>
@@ -162,6 +162,8 @@ export default function AuditLog() {
                 <th className="px-3 py-2">Resource</th>
                 <th className="px-3 py-2">prev_hash</th>
                 <th className="px-3 py-2">hash</th>
+                <th className="px-3 py-2">Merkle Root</th>
+                <th className="px-3 py-2">Blockchain Tx</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800 bg-slate-900">
@@ -191,16 +193,28 @@ export default function AuditLog() {
                       {row.resource_id ? ` #${row.resource_id}` : ''}
                     </td>
                     <td
-                      className="px-3 py-2 font-mono text-xs text-slate-500"
+                      className="whitespace-nowrap px-2.5 py-2 font-mono text-xs text-slate-500"
                       title={row.prev_hash}
                     >
                       {shortHash(row.prev_hash)}
                     </td>
                     <td
-                      className="px-3 py-2 font-mono text-xs text-slate-400"
+                      className="whitespace-nowrap px-2.5 py-2 font-mono text-xs text-slate-400"
                       title={row.hash}
                     >
                       {shortHash(row.hash)}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-2.5 py-2 font-mono text-xs text-emerald-300"
+                      title={row.merkle_root ?? '—'}
+                    >
+                      {shortHash(row.merkle_root)}
+                    </td>
+                    <td
+                      className="whitespace-nowrap px-2.5 py-2 font-mono text-xs text-sky-300"
+                      title={row.tx_hash ?? 'Pending'}
+                    >
+                      {row.tx_hash ? `${shortHash(row.tx_hash)} (${row.chain_network ?? 'evm'})` : '—'}
                     </td>
                   </tr>
                 )

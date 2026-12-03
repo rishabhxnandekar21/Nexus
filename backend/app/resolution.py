@@ -67,20 +67,23 @@ def tokenise(name: str) -> list[str]:
 
 
 def name_similarity(a: list[str], b: list[str]) -> float:
-    """Average best-match similarity between token lists, in both directions.
-
-    Token-based rather than whole-string because Indian records reorder and pad
-    names - "Rakesh Kumarbhai Yadav" against "Rakesh Kumar Yadhav" is the same
-    person spelled two ways, and a plain string ratio understates that badly.
-    Symmetric so the pair's score does not depend on which record came first.
-    """
+    """Token-based Jaro-Winkler + Double Metaphone phonetic similarity."""
     if not a or not b:
         return 0.0
+    try:
+        import jellyfish
+        from rapidfuzz.distance import JaroWinkler
+
+        def token_sim(s: str, d: str) -> float:
+            jw = JaroWinkler.normalized_similarity(s, d)
+            phonetic = 1.0 if jellyfish.metaphone(s) == jellyfish.metaphone(d) else 0.0
+            return 0.75 * jw + 0.25 * phonetic
+    except ImportError:
+        def token_sim(s: str, d: str) -> float:
+            return difflib.SequenceMatcher(None, s, d).ratio()
 
     def one_way(src: list[str], dst: list[str]) -> float:
-        return sum(
-            max(difflib.SequenceMatcher(None, s, d).ratio() for d in dst) for s in src
-        ) / len(src)
+        return sum(max(token_sim(s, d) for d in dst) for s in src) / len(src)
 
     return (one_way(a, b) + one_way(b, a)) / 2
 

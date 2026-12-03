@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     jwt_expire_hours: int = 12
     llm_api_key: str = ""
     llm_provider: str = "gemini"
+    llm_model: str = "gemini-2.5-flash"
+    ollama_url: str = ""
+    ollama_model: str = "llama3.1"
 
 
 settings = Settings()

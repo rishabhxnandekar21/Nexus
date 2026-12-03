@@ -100,15 +100,19 @@ def build_graph(
             agency_code=agency_code,
             is_shared=entity.is_shared,
             source_ref=entity.source_ref,
+            latitude=entity.latitude,
+            longitude=entity.longitude,
             attributes=entity.attributes or {},
         )
 
     for rel, agency_code in relationships:
-        # Parallel edges collapse onto one: an undirected simple graph is what
-        # the centrality and community algorithms in F5 expect. `rel_ids` keeps
-        # every underlying relationship so the side panel can list them all.
+        # Parallel edges collapse onto one for simple-graph centrality, but we
+        # accumulate weight and evidence_count so multiplicity is never lost.
         if graph.has_edge(rel.src_entity_id, rel.dst_entity_id):
-            graph[rel.src_entity_id][rel.dst_entity_id]["rel_ids"].append(rel.id)
+            edge = graph[rel.src_entity_id][rel.dst_entity_id]
+            edge["rel_ids"].append(rel.id)
+            edge["weight"] += rel.weight
+            edge["evidence_count"] += rel.evidence_count
             continue
         graph.add_edge(
             rel.src_entity_id,
@@ -117,6 +121,8 @@ def build_graph(
             rel_ids=[rel.id],
             rel_type=rel.rel_type,
             confidence=rel.confidence,
+            weight=rel.weight,
+            evidence_count=rel.evidence_count,
             valid_from=rel.valid_from,
             valid_to=rel.valid_to,
             source_case=rel.source_case,
@@ -139,7 +145,11 @@ def _visible_entities(
     db: Session, user: User, types: Sequence[str] | None
 ) -> dict[int, tuple[Entity, str]]:
     """Entity id -> (row, agency code), already scoped and type-filtered."""
-    stmt = select(Entity, Agency.code).join(Agency, Agency.id == Entity.agency_id)
+    stmt = (
+        select(Entity, Agency.code)
+        .join(Agency, Agency.id == Entity.agency_id)
+        .where(Entity.is_deleted.is_(False))
+    )
     scope = entity_scope(user)
     if scope is not None:
         stmt = stmt.where(scope)
@@ -186,7 +196,7 @@ def can_see_entity(db: Session, user: User, entity_id: int) -> bool:
     a different answer for the two would leak the existence of records the
     caller has no claim on.
     """
-    stmt = select(Entity.id).where(Entity.id == entity_id)
+    stmt = select(Entity.id).where(Entity.id == entity_id, Entity.is_deleted.is_(False))
     scope = entity_scope(user)
     if scope is not None:
         stmt = stmt.where(scope)
@@ -234,6 +244,8 @@ def to_cytoscape(graph: nx.Graph) -> dict:
                 "entity_type": attrs["entity_type"],
                 "agency_code": attrs["agency_code"],
                 "is_shared": attrs["is_shared"],
+                "latitude": attrs.get("latitude"),
+                "longitude": attrs.get("longitude"),
                 "degree": graph.degree(node_id),
                 "attributes": attrs["attributes"],
             }

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 
 import client from '../api/client'
 import EntityPanel from '../components/EntityPanel'
 import GraphView from '../components/GraphView'
+import IncidentMap from '../components/IncidentMap'
 import { ErrorStrip } from '../components/Notice'
 import Notice from '../components/Notice'
 import SearchBar from '../components/SearchBar'
@@ -38,11 +40,26 @@ const SIZE_OPTIONS = [
  *  on who is logged in. That is demo criterion S2. */
 export default function Dashboard() {
   const { user } = useAuth()
-  const [centerId, setCenterId] = useState(null)
+  const [searchParams] = useSearchParams()
+  const initialCenter = searchParams.get('center') ? Number(searchParams.get('center')) : null
+  const [centerId, setCenterId] = useState(initialCenter)
   const [depth, setDepth] = useState(2)
-  const [selectedId, setSelectedId] = useState(null)
+  const [selectedId, setSelectedId] = useState(initialCenter)
+
+  useEffect(() => {
+    const param = searchParams.get('center')
+    if (param) {
+      const id = Number(param)
+      if (Number.isFinite(id)) {
+        setCenterId(id)
+        setSelectedId(id)
+      }
+    }
+  }, [searchParams])
   const [colourBy, setColourBy] = useState('type')
   const [sizeBy, setSizeBy] = useState('degree')
+  const [viewMode, setViewMode] = useState('split')
+  const [mapPoints, setMapPoints] = useState([])
   const [pathEnds, setPathEnds] = useState({ from: null, to: null })
   const [range, setRange] = useState(null)
   const [playing, setPlaying] = useState(false)
@@ -114,10 +131,35 @@ export default function Dashboard() {
         if (!cancelled) setStats({ key: requestKey, data: NO_METRICS })
       })
 
+    client
+      .get('/map/incidents', { params: centerId != null ? { case_id: centerId } : {} })
+      .then((response) => {
+        if (!cancelled) setMapPoints(response.data?.points ?? [])
+      })
+      .catch(() => {
+        if (!cancelled) setMapPoints([])
+      })
+
     return () => {
       cancelled = true
     }
   }, [centerId, depth, requestKey, reloads])
+
+  // Real-time SSE subscription: refresh graph/analytics whenever data changes.
+  useEffect(() => {
+    const source = new EventSource('/api/events/stream')
+    source.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data)
+        if (msg?.type && msg.type !== 'connected') {
+          setReloads((n) => n + 1)
+        }
+      } catch {
+        // ignore keepalive / malformed frames
+      }
+    }
+    return () => source.close()
+  }, [])
 
   // Shortest path, whenever both ends are set. Same keyed-answer shape as the
   // graph: with only one end picked there is simply no path to show, which is
@@ -254,6 +296,13 @@ export default function Dashboard() {
             </Toggle>
           ))}
         </Control>
+        <Control label="View">
+          {[['split', 'Split'], ['graph', 'Graph'], ['map', 'Map']].map(([value, label]) => (
+            <Toggle key={value} on={viewMode === value} onClick={() => setViewMode(value)}>
+              {label}
+            </Toggle>
+          ))}
+        </Control>
       </div>
 
       {error && (
@@ -282,24 +331,36 @@ export default function Dashboard() {
       />
 
       <div className="grid gap-5 lg:grid-cols-[1fr_20rem]">
-        <div>
+        <div className="space-y-4">
           {loading ? (
             <Notice tone="loading" title="Loading graph…" className="h-[32rem]">
               Building the network you are allowed to see.
             </Notice>
           ) : (
-            <GraphView
-              elements={visible}
-              metrics={metrics}
-              colourBy={colourBy}
-              sizeBy={sizeBy}
-              topCommunities={topCommunities}
-              pathIds={pathIds}
-              selectedId={selectedId}
-              centerId={centerId}
-              onSelect={setSelectedId}
-              onRecentre={recentre}
-            />
+            <div className={viewMode === 'split' ? 'grid gap-4 xl:grid-cols-2' : ''}>
+              {(viewMode === 'graph' || viewMode === 'split') && (
+                <GraphView
+                  elements={visible}
+                  metrics={metrics}
+                  colourBy={colourBy}
+                  sizeBy={sizeBy}
+                  topCommunities={topCommunities}
+                  pathIds={pathIds}
+                  selectedId={selectedId}
+                  centerId={centerId}
+                  onSelect={setSelectedId}
+                  onRecentre={recentre}
+                />
+              )}
+              {(viewMode === 'map' || viewMode === 'split') && (
+                <IncidentMap
+                  points={mapPoints}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
+                  onRecentre={recentre}
+                />
+              )}
+            </div>
           )}
         </div>
 
@@ -320,9 +381,8 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <p className="text-xs text-slate-500">
-        Synthetic data only — 650 entities and 940 relationships generated by
-        seed.py from a fixed seed. No real personal data is used anywhere.
+      <p className="font-mono text-[11px] text-slate-500">
+        Live intelligence workspace · Combining multi-agency records + real OpenSanctions data · Updates stream in real time.
       </p>
     </div>
   )

@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: crimenet-db
+    environment:
+      POSTGRES_PASSWORD: crimenet
+      POSTGRES_DB: crimenet
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d crimenet"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  hardhat-node:
+    image: node:22-slim
+    container_name: nexus-hardhat
+    working_dir: /app/blockchain
+    volumes:
+      - ./blockchain:/app/blockchain
+    command: sh -c "rm -rf node_modules package-lock.json && npm install --no-audit --no-fund && npx hardhat compile && npx hardhat node --hostname 0.0.0.0"
+    ports:
+      - "8545:8545"
+
+  contract-deployer:
+    image: node:22-slim
+    container_name: nexus-deployer
+    working_dir: /app/blockchain
+    depends_on:
+      - hardhat-node
+    volumes:
+      - ./blockchain:/app/blockchain
+    environment:
+      RPC_URL: http://hardhat-node:8545
+    command: >
+      sh -c "
+        sleep 10 &&
+        until node -e \"fetch('http://hardhat-node:8545',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',method:'eth_blockNumber',params:[],id:1})}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\" ; do
+          echo 'Waiting for Hardhat RPC...';
+          sleep 3;
+        done &&
+        npx hardhat run scripts/deploy.js --network localhost
+      "
+
+volumes:
+  pgdata:

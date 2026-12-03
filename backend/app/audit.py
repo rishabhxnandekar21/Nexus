@@ -19,6 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin
+from app.blockchain import anchor_audit_hash, anchor_merkle_root, build_merkle_tree, verify_anchor
 from app.database import get_db
 from app.models import AuditLog, User
 
@@ -80,6 +81,14 @@ def write_audit(
     # different session timezone on the other machine.
     timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
 
+    row_hash = compute_hash(
+        seq, user.id if user else None, action, resource_type,
+        resource_id, timestamp, details, prev_hash,
+    )
+    tx_hash, block_number, chain_network, merkle_root, merkle_proof = anchor_audit_hash(
+        row_hash, seq, action
+    )
+
     row = AuditLog(
         seq=seq,
         user_id=user.id if user else None,
@@ -89,13 +98,41 @@ def write_audit(
         details=details,
         timestamp=timestamp,
         prev_hash=prev_hash,
-        hash=compute_hash(
-            seq, user.id if user else None, action, resource_type,
-            resource_id, timestamp, details, prev_hash,
-        ),
+        hash=row_hash,
+        tx_hash=tx_hash,
+        block_number=block_number,
+        chain_network=chain_network,
+        merkle_root=merkle_root,
+        merkle_proof=merkle_proof,
     )
     db.add(row)
     db.flush()
+
+    # Multi-row Merkle batching: every 5 rows, build a shared Merkle tree over
+    # the batch and anchor one Merkle root on-chain for all 5 rows.
+    unbatched = (
+        db.execute(
+            select(AuditLog)
+            .where(AuditLog.seq > max(0, seq - 5), AuditLog.seq <= seq)
+            .order_by(AuditLog.seq)
+        )
+        .scalars()
+        .all()
+    )
+    if len(unbatched) == 5 and seq % 5 == 0:
+        leaves = [r.hash for r in unbatched]
+        batch_root, proofs = build_merkle_tree(leaves)
+        b_tx, b_blk, b_net = anchor_merkle_root(
+            batch_root, unbatched[0].seq, unbatched[-1].seq, f"BATCH_{unbatched[0].seq}_{unbatched[-1].seq}"
+        )
+        for r, proof in zip(unbatched, proofs):
+            r.merkle_root = batch_root
+            r.merkle_proof = proof
+            r.tx_hash = b_tx
+            r.block_number = b_blk
+            r.chain_network = b_net
+        db.flush()
+
     return row
 
 
@@ -119,6 +156,10 @@ def verify_chain(db: Session) -> dict:
             row.seq, row.user_id, row.action, row.resource_type,
             row.resource_id, row.timestamp, row.details, row.prev_hash,
         ) != row.hash:
+            return {"valid": False, "broken_at_seq": row.seq, "checked": checked}
+        if not verify_anchor(
+            row.hash, row.seq, row.action, row.tx_hash, row.merkle_root, row.merkle_proof
+        ):
             return {"valid": False, "broken_at_seq": row.seq, "checked": checked}
         expected_prev = row.hash
 

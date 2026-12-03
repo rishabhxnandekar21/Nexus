@@ -15,6 +15,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -38,7 +39,7 @@ def _one_of(column: str, values: tuple[str, ...]) -> str:
 
 
 class Agency(Base):
-    """A data source: GJ_POLICE, TELECOM, RTO."""
+    """A data source: CENTRAL_BUREAU, TELECOM, RTO."""
 
     __tablename__ = "agencies"
 
@@ -87,6 +88,12 @@ class Entity(Base):
     agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id"), nullable=False)
     source_ref: Mapped[str | None] = mapped_column(String(100))
     is_shared: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), onupdate=func.now()
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -113,6 +120,8 @@ class Relationship(Base):
     dst_entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"), nullable=False)
     rel_type: Mapped[str] = mapped_column(String(30), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    weight: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    evidence_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     valid_from: Mapped[date] = mapped_column(Date, nullable=False)
     valid_to: Mapped[date | None] = mapped_column(Date)
     source_case: Mapped[str | None] = mapped_column(Text)
@@ -173,3 +182,75 @@ class AuditLog(Base):
     timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    tx_hash: Mapped[str | None] = mapped_column(String(66))
+    block_number: Mapped[int | None] = mapped_column(Integer)
+    chain_network: Mapped[str | None] = mapped_column(String(30))
+    merkle_root: Mapped[str | None] = mapped_column(String(64))
+    merkle_proof: Mapped[list | None] = mapped_column(JSONB)
+
+
+INGEST_STATUSES = ("pending_approval", "approved", "rejected")
+
+
+class CaseFile(Base):
+    """Documents, reports, and missing files attached to a case (crime_event)."""
+
+    __tablename__ = "case_files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    metadata_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id"), nullable=False)
+    uploaded_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class IngestJob(Base):
+    """Staged AI extraction + authenticity analysis awaiting human approval."""
+
+    __tablename__ = "ingest_jobs"
+    __table_args__ = (
+        CheckConstraint(_one_of("status", INGEST_STATUSES), name="ck_ingest_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    detected_format: Mapped[str] = mapped_column(String(30), nullable=False)
+    detected_domain: Mapped[str] = mapped_column(String(60), nullable=False)
+    status: Mapped[str] = mapped_column(String(25), nullable=False, default="pending_approval")
+    authenticity_score: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    flags: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    staged_payload: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
+    links_found: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    target_case_id: Mapped[int | None] = mapped_column(ForeignKey("entities.id"))
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id"), nullable=False)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class DetectedPattern(Base):
+    """Spatial-temporal or MO patterns discovered across incidents/accidents."""
+
+    __tablename__ = "detected_patterns"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pattern_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    entity_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
+    centroid_lat: Mapped[float | None] = mapped_column(Float)
+    centroid_lng: Mapped[float | None] = mapped_column(Float)
+    agency_id: Mapped[int | None] = mapped_column(ForeignKey("agencies.id"))
+    detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

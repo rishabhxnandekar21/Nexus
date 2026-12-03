@@ -13,6 +13,8 @@ interface between the two of us (PRD Section 11).
 
 from __future__ import annotations
 
+import math
+
 import networkx as nx
 
 TOP_RISERS = 5
@@ -134,3 +136,104 @@ def predict_links(graph: nx.Graph, entity_id: int, k: int = 5) -> list[dict]:
 
     out.sort(key=lambda p: (p["adamic_adar"], p["jaccard"]), reverse=True)
     return out[:k]
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def common_links(graph: nx.Graph, a_id: int, b_id: int) -> dict:
+    """Find shared direct/2-hop intermediaries and shortest path between two entities."""
+    if not graph.has_node(a_id) or not graph.has_node(b_id):
+        return {"found": False, "shared_neighbours": [], "shortest_path": [], "path_names": []}
+
+    a_nb = set(graph.neighbors(a_id))
+    b_nb = set(graph.neighbors(b_id))
+    shared_1hop = sorted(a_nb & b_nb)
+
+    try:
+        sp = nx.shortest_path(graph, a_id, b_id)
+    except nx.NetworkXNoPath:
+        sp = []
+
+    return {
+        "found": bool(shared_1hop or sp),
+        "shared_neighbours": [
+            {
+                "entity_id": nid,
+                "name": graph.nodes[nid].get("name", str(nid)),
+                "entity_type": graph.nodes[nid].get("entity_type", "unknown"),
+            }
+            for nid in shared_1hop
+        ],
+        "shortest_path": sp,
+        "path_names": [graph.nodes[n].get("name", str(n)) for n in sp],
+    }
+
+
+def connect_probability(graph: nx.Graph, a_id: int, b_id: int) -> dict:
+    """Compute calibrated probability (0-1) that two incidents or entities are connected."""
+    if not graph.has_node(a_id) or not graph.has_node(b_id):
+        return {"probability": 0.0, "factors": [], "common": common_links(graph, a_id, b_id)}
+
+    common = common_links(graph, a_id, b_id)
+    factors: list[dict] = []
+    score = 0.0
+
+    # 1. Direct edge
+    if graph.has_edge(a_id, b_id):
+        score += 0.90
+        factors.append({"signal": "direct_link", "contribution": 0.90, "detail": "Directly linked in records"})
+    else:
+        # 2. Shared neighbours (Adamic-Adar)
+        aa = next((s for _, _, s in nx.adamic_adar_index(graph, [(a_id, b_id)])), 0.0)
+        aa_contrib = min(0.40, aa * 0.18)
+        if aa_contrib > 0:
+            score += aa_contrib
+            factors.append({
+                "signal": "shared_intermediaries",
+                "contribution": round(aa_contrib, 3),
+                "detail": f"{len(common['shared_neighbours'])} shared neighbour(s) (Adamic-Adar {aa:.2f})",
+            })
+
+        # 3. Shortest path proximity
+        sp_len = len(common["shortest_path"]) - 1 if common["shortest_path"] else 0
+        if 2 <= sp_len <= 4:
+            sp_contrib = 0.25 / (sp_len - 1)
+            score += sp_contrib
+            factors.append({
+                "signal": "network_proximity",
+                "contribution": round(sp_contrib, 3),
+                "detail": f"Connected in {sp_len} hops",
+            })
+
+    # 4. Spatial proximity
+    na, nb = graph.nodes[a_id], graph.nodes[b_id]
+    if na.get("latitude") is not None and nb.get("latitude") is not None:
+        dist = _haversine_km(na["latitude"], na["longitude"], nb["latitude"], nb["longitude"])
+        if dist <= 15.0:
+            sp_geo = 0.20 * max(0.0, 1.0 - dist / 15.0)
+            score += sp_geo
+            factors.append({
+                "signal": "spatial_proximity",
+                "contribution": round(sp_geo, 3),
+                "detail": f"{dist:.1f} km apart",
+            })
+
+    # 5. Attribute / MO similarity
+    aa_attr, ab_attr = na.get("attributes") or {}, nb.get("attributes") or {}
+    if aa_attr.get("crime_type") and aa_attr.get("crime_type") == ab_attr.get("crime_type"):
+        score += 0.15
+        factors.append({
+            "signal": "modus_operandi",
+            "contribution": 0.15,
+            "detail": f"Same incident type: {aa_attr.get('crime_type')}",
+        })
+
+    prob = round(min(0.99, max(0.02, score)), 3)
+    return {"probability": prob, "factors": factors, "common": common}

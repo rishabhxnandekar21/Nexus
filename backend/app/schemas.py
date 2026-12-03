@@ -99,6 +99,8 @@ class EntityOut(BaseModel):
     agency_code: str
     source_ref: str | None = None
     is_shared: bool
+    latitude: float | None = None
+    longitude: float | None = None
     created_at: datetime
 
 
@@ -136,6 +138,32 @@ class EntityCreate(BaseModel):
     attributes: dict = Field(default_factory=dict)
     source_ref: str | None = Field(default=None, max_length=100)
     is_shared: bool = False
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class EntityUpdate(BaseModel):
+    """PATCH /entities/{id}."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    attributes: dict | None = None
+    source_ref: str | None = Field(default=None, max_length=100)
+    is_shared: bool | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class RelationshipCreate(BaseModel):
+    """POST /entities/relationships."""
+
+    src_entity_id: int
+    dst_entity_id: int
+    rel_type: str = Field(min_length=1, max_length=30)
+    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    weight: float = Field(default=1.0, ge=0.0)
+    valid_from: date
+    valid_to: date | None = None
+    source_case: str | None = None
 
 
 # --------------------------------------------------------------------------
@@ -155,6 +183,8 @@ class GraphNodeData(BaseModel):
     entity_type: str
     agency_code: str
     is_shared: bool
+    latitude: float | None = None
+    longitude: float | None = None
     degree: int = 0
     attributes: dict = Field(default_factory=dict)
 
@@ -391,6 +421,11 @@ class AuditEntryOut(BaseModel):
     timestamp: datetime
     prev_hash: str
     hash: str
+    tx_hash: str | None = None
+    block_number: int | None = None
+    chain_network: str | None = None
+    merkle_root: str | None = None
+    merkle_proof: list[str] | None = None
 
 
 class VerifyResponse(BaseModel):

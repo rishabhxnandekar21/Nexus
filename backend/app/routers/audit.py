@@ -48,6 +48,11 @@ def recent_entries(
             timestamp=row.timestamp,
             prev_hash=row.prev_hash,
             hash=row.hash,
+            tx_hash=row.tx_hash,
+            block_number=row.block_number,
+            chain_network=row.chain_network,
+            merkle_root=row.merkle_root,
+            merkle_proof=row.merkle_proof,
         )
         for row, username in rows
     ]
