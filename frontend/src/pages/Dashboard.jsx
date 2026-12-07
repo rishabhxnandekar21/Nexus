@@ -41,25 +41,33 @@ const SIZE_OPTIONS = [
 export default function Dashboard() {
   const { user } = useAuth()
   const [searchParams] = useSearchParams()
-  const initialCenter = searchParams.get('center') ? Number(searchParams.get('center')) : null
-  const [centerId, setCenterId] = useState(initialCenter)
-  const [depth, setDepth] = useState(2)
-  const [selectedId, setSelectedId] = useState(initialCenter)
+  const paramCenterRaw = searchParams.get('center')
+  const paramCenter =
+    paramCenterRaw && Number.isFinite(Number(paramCenterRaw)) ? Number(paramCenterRaw) : null
 
-  useEffect(() => {
-    const param = searchParams.get('center')
-    if (param) {
-      const id = Number(param)
-      if (Number.isFinite(id)) {
-        setCenterId(id)
-        setSelectedId(id)
-      }
-    }
-  }, [searchParams])
+  const [centerChoice, setCenterChoice] = useState({ param: paramCenterRaw, id: paramCenter })
+  const centerId = centerChoice.param === paramCenterRaw ? centerChoice.id : paramCenter
+
+  const [selectedChoice, setSelectedChoice] = useState({ param: paramCenterRaw, id: paramCenter })
+  const selectedId = selectedChoice.param === paramCenterRaw ? selectedChoice.id : paramCenter
+
+  const setCenterId = useCallback(
+    (id) => setCenterChoice({ param: paramCenterRaw, id }),
+    [paramCenterRaw],
+  )
+  const setSelectedId = useCallback(
+    (id) => setSelectedChoice({ param: paramCenterRaw, id }),
+    [paramCenterRaw],
+  )
+
+  const [depth, setDepth] = useState(2)
   const [colourBy, setColourBy] = useState('type')
   const [sizeBy, setSizeBy] = useState('degree')
   const [viewMode, setViewMode] = useState('split')
+  const [includePredicted, setIncludePredicted] = useState(false)
+  const [showHotspots, setShowHotspots] = useState(true)
   const [mapPoints, setMapPoints] = useState([])
+  const [hotspots, setHotspots] = useState([])
   const [pathEnds, setPathEnds] = useState({ from: null, to: null })
   const [range, setRange] = useState(null)
   const [playing, setPlaying] = useState(false)
@@ -75,7 +83,7 @@ export default function Dashboard() {
   const [stats, setStats] = useState(null)
   const [pathAnswer, setPathAnswer] = useState(null)
 
-  const requestKey = `${centerId ?? 'all'}|${depth}`
+  const requestKey = `${centerId ?? 'all'}|${depth}|${includePredicted ? 'p' : 'r'}`
   const current = answer?.key === requestKey ? answer : null
   const loading = current === null
   const graph = current?.data ?? EMPTY
@@ -84,7 +92,11 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false
-    const params = { depth, ...(centerId != null ? { center: centerId } : {}) }
+    const params = {
+      depth,
+      ...(centerId != null ? { center: centerId } : {}),
+      ...(includePredicted ? { include_predicted: true } : {}),
+    }
 
     client
       .get('/graph', { params })
@@ -118,7 +130,7 @@ export default function Dashboard() {
     // Analytics is a second, slower request on purpose. The graph should not
     // wait on betweenness to draw.
     client
-      .get('/graph/analytics', { params })
+      .get('/graph/analytics', { params: { depth, ...(centerId != null ? { center: centerId } : {}) } })
       .then((response) => {
         if (cancelled) return
         const body = response.data
@@ -132,18 +144,18 @@ export default function Dashboard() {
       })
 
     client
-      .get('/map/incidents', { params: centerId != null ? { case_id: centerId } : {} })
+      .get('/patterns')
       .then((response) => {
-        if (!cancelled) setMapPoints(response.data?.points ?? [])
+        if (!cancelled) setHotspots(Array.isArray(response.data) ? response.data : [])
       })
       .catch(() => {
-        if (!cancelled) setMapPoints([])
+        if (!cancelled) setHotspots([])
       })
 
     return () => {
       cancelled = true
     }
-  }, [centerId, depth, requestKey, reloads])
+  }, [centerId, depth, includePredicted, requestKey, reloads])
 
   // Real-time SSE subscription: refresh graph/analytics whenever data changes.
   useEffect(() => {
@@ -213,6 +225,27 @@ export default function Dashboard() {
   const toYear = range ? clamp(range[1]) : maxYear
   const settled = useDebounced(`${fromYear}|${toYear}`, DEBOUNCE_MS)
 
+  useEffect(() => {
+    let cancelled = false
+    const [start, end] = settled.split('|').map(Number)
+    const params = {
+      ...(centerId != null ? { case_id: centerId } : {}),
+      ...(start > minYear ? { from: `${start}-01-01` } : {}),
+      ...(end < maxYear ? { to: `${end}-12-31` } : {}),
+    }
+    client
+      .get('/map/incidents', { params })
+      .then((response) => {
+        if (!cancelled) setMapPoints(response.data?.points ?? [])
+      })
+      .catch(() => {
+        if (!cancelled) setMapPoints([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [centerId, settled, minYear, maxYear, reloads])
+
   // Filtering is client-side, per CLAUDE.md Phase 6: the server date filter
   // exists and is tested, but refetching on every drag would make the slider
   // crawl and the play animation stutter. Same overlap predicate as the
@@ -238,10 +271,13 @@ export default function Dashboard() {
     }
   }, [graph, settled, minYear, maxYear])
 
-  const recentre = useCallback((id) => {
-    setCenterId(id)
-    setSelectedId(id)
-  }, [])
+  const recentre = useCallback(
+    (id) => {
+      setCenterId(id)
+      setSelectedId(id)
+    },
+    [setCenterId, setSelectedId],
+  )
 
   const pathIds = path?.found ? path.entity_ids : []
 
@@ -303,6 +339,14 @@ export default function Dashboard() {
             </Toggle>
           ))}
         </Control>
+        <Control label="Overlays">
+          <Toggle on={includePredicted} onClick={() => setIncludePredicted((v) => !v)}>
+            Predicted links
+          </Toggle>
+          <Toggle on={showHotspots} onClick={() => setShowHotspots((v) => !v)}>
+            Hotspots
+          </Toggle>
+        </Control>
       </div>
 
       {error && (
@@ -355,6 +399,7 @@ export default function Dashboard() {
               {(viewMode === 'map' || viewMode === 'split') && (
                 <IncidentMap
                   points={mapPoints}
+                  hotspots={showHotspots ? hotspots : []}
                   selectedId={selectedId}
                   onSelect={setSelectedId}
                   onRecentre={recentre}

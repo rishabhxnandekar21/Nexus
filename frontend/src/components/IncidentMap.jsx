@@ -8,6 +8,7 @@ const DEFAULT_CENTER = [22.3, 72.6]
 
 export default function IncidentMap({
   points = [],
+  hotspots = [],
   selectedId,
   onSelect,
   onRecentre,
@@ -77,7 +78,23 @@ export default function IncidentMap({
     if (bounds.length > 0) {
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 12 })
     }
-  }, [points, selectedId, onSelect, onRecentre])
+
+    hotspots.forEach((h) => {
+      if (h.centroid_lat == null || h.centroid_lng == null) return
+      const circle = L.circle([h.centroid_lat, h.centroid_lng], {
+        radius: 8000,
+        color: h.status === 'validated' ? '#10b981' : '#f43f5e',
+        weight: 1.5,
+        dashArray: '4 4',
+        fillColor: h.status === 'validated' ? '#10b981' : '#f43f5e',
+        fillOpacity: 0.14,
+      })
+      circle.bindPopup(
+        `<div style="color:#0f172a;font-size:12px"><strong>${h.title}</strong><br/>${h.description}</div>`,
+      )
+      circle.addTo(layer)
+    })
+  }, [points, hotspots, selectedId, onSelect, onRecentre])
 
   return (
     <div>

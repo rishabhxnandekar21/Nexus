@@ -86,30 +86,55 @@ def _detect_domain(filename: str, raw_text: str) -> str:
 def _extract_from_rows(rows: list[dict[str, Any]], domain: str) -> dict[str, Any]:
     entities: list[dict[str, Any]] = []
     relationships: list[dict[str, Any]] = []
-    seen_names: set[str] = set()
+    by_key: dict[tuple[str, str], str] = {}
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def ensure_entity(
+        etype: str,
+        name: str,
+        lat: float | None = None,
+        lng: float | None = None,
+        source_ref: str | None = None,
+        attrs: dict[str, Any] | None = None,
+    ) -> str:
+        clean = name.strip()[:200]
+        key = (etype, clean.lower())
+        if key in by_key:
+            return by_key[key]
+        tid = f"e{len(entities) + 1}"
+        by_key[key] = tid
+        entities.append(
+            {
+                "temp_id": tid,
+                "entity_type": etype,
+                "name": clean,
+                "latitude": lat,
+                "longitude": lng,
+                "source_ref": source_ref[:100] if source_ref else None,
+                "attributes": attrs or {},
+            }
+        )
+        return tid
+
+    def ensure_edge(src_id: str, dst_id: str, rel_type: str, vdate: str, conf: float = 0.85) -> None:
+        if src_id == dst_id or (src_id, dst_id, rel_type) in seen_edges:
+            return
+        seen_edges.add((src_id, dst_id, rel_type))
+        relationships.append(
+            {
+                "src_temp_id": src_id,
+                "dst_temp_id": dst_id,
+                "rel_type": rel_type,
+                "valid_from": vdate,
+                "confidence": conf,
+            }
+        )
 
     for idx, row in enumerate(rows[:100]):
         norm = {str(k).strip().lower(): v for k, v in row.items()}
-        name = str(
-            norm.get("name")
-            or norm.get("person")
-            or norm.get("suspect")
-            or norm.get("title")
-            or norm.get("incident")
-            or norm.get("plate")
-            or norm.get("phone")
-            or f"Record #{idx + 1}"
-        ).strip()
-        etype = str(norm.get("entity_type") or norm.get("type") or "").strip().lower()
-        if etype not in ("person", "vehicle", "location", "phone", "organization", "crime_event"):
-            if "accident" in domain or "fir" in domain:
-                etype = "crime_event" if idx == 0 or norm.get("crime_type") else "person"
-            elif "cdr" in domain:
-                etype = "phone"
-            elif "vehicle" in domain:
-                etype = "vehicle"
-            else:
-                etype = "person"
+        raw_date = str(norm.get("date") or norm.get("valid_from") or "").strip()[:10]
+        vdate = raw_date if DATE_RE.fullmatch(raw_date) else date.today().isoformat()
+        src_ref = str(norm.get("source_ref") or norm.get("fir") or norm.get("case_ref") or "").strip() or None
 
         lat = norm.get("latitude") or norm.get("lat")
         lng = norm.get("longitude") or norm.get("lng")
@@ -119,20 +144,69 @@ def _extract_from_rows(rows: list[dict[str, Any]], domain: str) -> dict[str, Any
         except (TypeError, ValueError):
             lat_f, lng_f = None, None
 
-        if name and name not in seen_names:
-            seen_names.add(name)
-            attrs = {k: v for k, v in norm.items() if k not in ("name", "entity_type", "lat", "lng", "latitude", "longitude") and v != ""}
-            entities.append(
-                {
-                    "temp_id": f"e{len(entities) + 1}",
-                    "entity_type": etype,
-                    "name": name[:200],
-                    "latitude": lat_f,
-                    "longitude": lng_f,
-                    "source_ref": str(norm.get("source_ref") or norm.get("fir") or "")[:100] or None,
-                    "attributes": attrs,
-                }
+        city = str(norm.get("city") or norm.get("district") or "").strip()
+        if lat_f is None and city.lower() in CITY_CENTROIDS:
+            lat_f, lng_f = CITY_CENTROIDS[city.lower()]
+
+        # Extract relational pairs if present in structured columns (CDR / RTO / FIR CSVs)
+        caller = str(norm.get("caller") or norm.get("from_phone") or "").strip()
+        callee = str(norm.get("callee") or norm.get("to_phone") or "").strip()
+        if caller and callee:
+            c1 = ensure_entity("phone", caller, source_ref=src_ref)
+            c2 = ensure_entity("phone", callee, source_ref=src_ref)
+            ensure_edge(c1, c2, "called", vdate, 0.92)
+
+        person_name = str(norm.get("person") or norm.get("suspect") or norm.get("owner") or "").strip()
+        plate = str(norm.get("plate") or norm.get("vehicle") or "").strip().upper()
+        phone_val = str(norm.get("phone") or "").strip()
+        case_title = str(norm.get("case") or norm.get("fir") or norm.get("incident") or "").strip()
+
+        person_tid = None
+        if person_name:
+            person_tid = ensure_entity("person", person_name, lat_f, lng_f, src_ref, {"city": city} if city else {})
+        if plate:
+            veh_tid = ensure_entity("vehicle", plate, source_ref=src_ref, attrs={"plate": plate})
+            if person_tid:
+                ensure_edge(person_tid, veh_tid, "owns", vdate, 0.92)
+        if phone_val and not (caller and callee):
+            ph_tid = ensure_entity("phone", phone_val, source_ref=src_ref)
+            if person_tid:
+                ensure_edge(person_tid, ph_tid, "owns", vdate, 0.9)
+        if case_title:
+            case_tid = ensure_entity(
+                "crime_event",
+                case_title,
+                lat_f,
+                lng_f,
+                src_ref or case_title,
+                {"crime_type": str(norm.get("crime_type") or domain), "city": city, "date": vdate},
             )
+            if person_tid:
+                ensure_edge(person_tid, case_tid, "suspect_in", vdate, 0.85)
+            if plate:
+                ensure_edge(by_key[("vehicle", plate.lower())], case_tid, "present_at", vdate, 0.85)
+
+        if city:
+            loc_tid = ensure_entity("location", city, lat_f, lng_f, src_ref, {"city": city})
+            if person_tid:
+                ensure_edge(person_tid, loc_tid, "registered_at", vdate, 0.8)
+
+        # Fallback generic single entity when row uses generic `name` + `entity_type`
+        if not (caller or callee or person_name or plate or phone_val or case_title):
+            name = str(norm.get("name") or norm.get("title") or f"Record #{idx + 1}").strip()
+            etype = str(norm.get("entity_type") or norm.get("type") or "").strip().lower()
+            if etype not in ("person", "vehicle", "location", "phone", "organization", "crime_event"):
+                if "accident" in domain or "fir" in domain:
+                    etype = "crime_event" if idx == 0 or norm.get("crime_type") else "person"
+                elif "cdr" in domain:
+                    etype = "phone"
+                elif "vehicle" in domain:
+                    etype = "vehicle"
+                else:
+                    etype = "person"
+            attrs = {k: v for k, v in norm.items() if k not in ("name", "entity_type", "lat", "lng", "latitude", "longitude") and v != ""}
+            ensure_entity(etype, name, lat_f, lng_f, src_ref, attrs)
+
     return {"entities": entities, "relationships": relationships}
 
 

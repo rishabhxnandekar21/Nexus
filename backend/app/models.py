@@ -244,13 +244,85 @@ class DetectedPattern(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     pattern_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    pattern_key: Mapped[str | None] = mapped_column(String(160))
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     entity_ids: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
     centroid_lat: Mapped[float | None] = mapped_column(Float)
     centroid_lng: Mapped[float | None] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="unreviewed")
+    reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     agency_id: Mapped[int | None] = mapped_column(ForeignKey("agencies.id"))
     detected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+CASE_STAGES = ("intake", "triage", "investigation", "review", "closed")
+CASE_PRIORITIES = ("low", "medium", "high", "critical")
+TASK_STATUSES = ("proposed", "open", "completed", "dismissed")
+NOTE_TYPES = ("field_note", "narrative", "decision")
+
+
+class CaseWorkflow(Base):
+    """Intake-to-closure lifecycle state attached 1-to-1 to a crime_event case."""
+
+    __tablename__ = "case_workflows"
+    __table_args__ = (
+        CheckConstraint(_one_of("stage", CASE_STAGES), name="ck_case_workflow_stage"),
+        CheckConstraint(_one_of("priority", CASE_PRIORITIES), name="ck_case_workflow_priority"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"), unique=True, nullable=False)
+    stage: Mapped[str] = mapped_column(String(25), nullable=False, default="intake")
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")
+    assigned_to: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    closure_notes: Mapped[str | None] = mapped_column(Text)
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class CaseTask(Base):
+    """Actionable investigative tasks and human-gated AI/Discover proposed leads."""
+
+    __tablename__ = "case_tasks"
+    __table_args__ = (
+        CheckConstraint(_one_of("status", TASK_STATUSES), name="ck_case_task_status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    rationale: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    source: Mapped[str] = mapped_column(String(30), nullable=False, default="human")
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CaseNote(Base):
+    """Investigator diary notes, narrative drafts, and human decision logs."""
+
+    __tablename__ = "case_notes"
+    __table_args__ = (
+        CheckConstraint(_one_of("note_type", NOTE_TYPES), name="ck_case_note_type"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    case_entity_id: Mapped[int] = mapped_column(ForeignKey("entities.id"), nullable=False)
+    author_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    note_type: Mapped[str] = mapped_column(String(25), nullable=False, default="field_note")
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

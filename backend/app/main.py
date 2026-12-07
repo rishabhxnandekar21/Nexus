@@ -1,15 +1,27 @@
 """FastAPI app: CORS, router mounts, and the health check."""
 
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.database import get_db
+from app.database import ensure_schema, get_db
 from app.routers import audit, auth, cases, entities, events, graph, ingest, map as map_router, patterns, query, resolution, stats
 
-app = FastAPI(title="CrimeNet AI", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    try:
+        ensure_schema()
+    except SQLAlchemyError:
+        pass
+    yield
+
+
+app = FastAPI(title="CrimeNet AI", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,

@@ -9,6 +9,12 @@ bcrypt
 python-multipart
 networkx
 pandas
+openpyxl
+pypdf
+scikit-learn
+web3
+RapidFuzz
+jellyfish
 google-generativeai
 python-dotenv
 pytest

@@ -14,6 +14,7 @@ interface between the two of us (PRD Section 11).
 from __future__ import annotations
 
 import math
+from datetime import date
 
 import networkx as nx
 
@@ -176,7 +177,48 @@ def common_links(graph: nx.Graph, a_id: int, b_id: int) -> dict:
     }
 
 
-def connect_probability(graph: nx.Graph, a_id: int, b_id: int) -> dict:
+def _parse_node_date(graph: nx.Graph, node_id: int) -> date | None:
+    attrs = (graph.nodes[node_id].get("attributes") or {}) if graph.has_node(node_id) else {}
+    raw = str(attrs.get("date") or "").strip()[:10]
+    if raw:
+        try:
+            return date.fromisoformat(raw)
+        except ValueError:
+            pass
+    dates = []
+    for nb in graph.neighbors(node_id):
+        vf = graph.edges[node_id, nb].get("valid_from")
+        if isinstance(vf, date):
+            dates.append(vf)
+        elif isinstance(vf, str):
+            try:
+                dates.append(date.fromisoformat(vf[:10]))
+            except ValueError:
+                pass
+    return min(dates) if dates else None
+
+
+def _text_similarity(text_a: str, text_b: str) -> float:
+    if not text_a.strip() or not text_b.strip():
+        return 0.0
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+
+        mat = TfidfVectorizer(stop_words="english").fit_transform([text_a, text_b])
+        return float(cosine_similarity(mat[0:1], mat[1:2])[0, 0])
+    except Exception:
+        ta = {w for w in text_a.lower().split() if len(w) > 2}
+        tb = {w for w in text_b.lower().split() if len(w) > 2}
+        return (len(ta & tb) / len(ta | tb)) if (ta and tb) else 0.0
+
+
+def connect_probability(
+    graph: nx.Graph,
+    a_id: int,
+    b_id: int,
+    text_map: dict[int, str] | None = None,
+) -> dict:
     """Compute calibrated probability (0-1) that two incidents or entities are connected."""
     if not graph.has_node(a_id) or not graph.has_node(b_id):
         return {"probability": 0.0, "factors": [], "common": common_links(graph, a_id, b_id)}
@@ -225,7 +267,20 @@ def connect_probability(graph: nx.Graph, a_id: int, b_id: int) -> dict:
                 "detail": f"{dist:.1f} km apart",
             })
 
-    # 5. Attribute / MO similarity
+    # 5. Temporal proximity (<= 30 days)
+    da, db_date = _parse_node_date(graph, a_id), _parse_node_date(graph, b_id)
+    if da is not None and db_date is not None:
+        days = abs((da - db_date).days)
+        if days <= 30:
+            t_contrib = 0.15 * max(0.0, 1.0 - days / 30.0)
+            score += t_contrib
+            factors.append({
+                "signal": "temporal_proximity",
+                "contribution": round(t_contrib, 3),
+                "detail": f"{days} day(s) apart",
+            })
+
+    # 6. Attribute / MO similarity + TF-IDF text similarity
     aa_attr, ab_attr = na.get("attributes") or {}, nb.get("attributes") or {}
     if aa_attr.get("crime_type") and aa_attr.get("crime_type") == ab_attr.get("crime_type"):
         score += 0.15
@@ -235,5 +290,57 @@ def connect_probability(graph: nx.Graph, a_id: int, b_id: int) -> dict:
             "detail": f"Same incident type: {aa_attr.get('crime_type')}",
         })
 
+    txt_a = (text_map or {}).get(a_id) or f"{na.get('name', '')} {' '.join(f'{k} {v}' for k, v in aa_attr.items())}"
+    txt_b = (text_map or {}).get(b_id) or f"{nb.get('name', '')} {' '.join(f'{k} {v}' for k, v in ab_attr.items())}"
+    sim = _text_similarity(txt_a, txt_b)
+    if sim >= 0.15:
+        txt_contrib = min(0.15, sim * 0.20)
+        score += txt_contrib
+        factors.append({
+            "signal": "tfidf_mo_similarity",
+            "contribution": round(txt_contrib, 3),
+            "detail": f"TF-IDF narrative/attribute similarity ({sim:.2f})",
+        })
+
     prob = round(min(0.99, max(0.02, score)), 3)
     return {"probability": prob, "factors": factors, "common": common}
+
+
+def root_subgraph(graph: nx.Graph, entity_ids: list[int]) -> dict:
+    """Minimal connecting subgraph (Steiner-tree / path union) across 2-5 entities."""
+    targets = [eid for eid in dict.fromkeys(entity_ids) if graph.has_node(eid)]
+    if len(targets) < 2:
+        return {"found": False, "target_ids": targets, "intermediary_ids": [], "node_ids": targets, "edges": []}
+
+    keep_nodes: set[int] = set(targets)
+    keep_edges: set[tuple[int, int]] = set()
+
+    for i, src in enumerate(targets):
+        for dst in targets[i + 1 :]:
+            try:
+                path = nx.shortest_path(graph, src, dst)
+                keep_nodes.update(path)
+                for u, v in zip(path, path[1:]):
+                    keep_edges.add((min(u, v), max(u, v)))
+            except nx.NetworkXNoPath:
+                continue
+
+    intermediaries = sorted(keep_nodes - set(targets))
+    return {
+        "found": len(keep_edges) > 0,
+        "target_ids": targets,
+        "intermediary_ids": intermediaries,
+        "intermediary_names": [graph.nodes[n].get("name", str(n)) for n in intermediaries],
+        "node_ids": sorted(keep_nodes),
+        "node_names": [graph.nodes[n].get("name", str(n)) for n in sorted(keep_nodes)],
+        "edges": [
+            {
+                "src": u,
+                "dst": v,
+                "src_name": graph.nodes[u].get("name", str(u)),
+                "dst_name": graph.nodes[v].get("name", str(v)),
+                "rel_type": graph.edges[u, v].get("rel_type", ""),
+            }
+            for u, v in sorted(keep_edges)
+        ],
+    }

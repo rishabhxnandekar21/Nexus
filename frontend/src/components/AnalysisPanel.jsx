@@ -78,8 +78,7 @@ export default function AnalysisPanel() {
       .then((response) => setImpact(response.data))
       .catch((err) =>
         setError(
-          err.response?.data?.detail ??
-            'Simulation failed. The /graph/whatif route still returns stub data — see the REQUEST in PROGRESS.md.',
+          err.response?.data?.detail ?? 'Network impact simulation failed.',
         ),
       )
       .finally(() => setBusy(null))
@@ -94,8 +93,7 @@ export default function AnalysisPanel() {
       .then((response) => setPredictions(response.data.predictions))
       .catch((err) =>
         setError(
-          err.response?.data?.detail ??
-            'Prediction failed. The /graph/predict route still returns stub data — see the REQUEST in PROGRESS.md.',
+          err.response?.data?.detail ?? 'Link prediction failed.',
         ),
       )
       .finally(() => setBusy(null))

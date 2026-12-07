@@ -19,7 +19,12 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, require_admin
-from app.blockchain import anchor_audit_hash, anchor_merkle_root, build_merkle_tree, verify_anchor
+from app.blockchain import (
+    anchor_audit_hash,
+    anchor_merkle_root,
+    build_merkle_tree,
+    verify_anchor_detailed,
+)
 from app.database import get_db
 from app.models import AuditLog, User
 
@@ -136,6 +141,86 @@ def write_audit(
     return row
 
 
+def verify_chain_detailed(db: Session) -> dict:
+    """Recompute every hash in seq order and classify on-chain anchor status."""
+    rows = db.execute(select(AuditLog).order_by(AuditLog.seq)).scalars().all()
+
+    expected_prev = GENESIS_PREV_HASH
+    checked = 0
+    on_chain_verified = 0
+    on_chain_simulated = 0
+    on_chain_unreachable = 0
+
+    for row in rows:
+        checked += 1
+        if row.prev_hash != expected_prev:
+            return {
+                "valid": False,
+                "broken_at_seq": row.seq,
+                "checked": checked,
+                "on_chain_status": "mismatch",
+                "on_chain_verified": on_chain_verified,
+                "on_chain_simulated": on_chain_simulated,
+                "on_chain_unreachable": on_chain_unreachable,
+            }
+        if compute_hash(
+            row.seq, row.user_id, row.action, row.resource_type,
+            row.resource_id, row.timestamp, row.details, row.prev_hash,
+        ) != row.hash:
+            return {
+                "valid": False,
+                "broken_at_seq": row.seq,
+                "checked": checked,
+                "on_chain_status": "mismatch",
+                "on_chain_verified": on_chain_verified,
+                "on_chain_simulated": on_chain_simulated,
+                "on_chain_unreachable": on_chain_unreachable,
+            }
+        anchor_ok, anchor_state = verify_anchor_detailed(
+            row.hash,
+            row.seq,
+            row.action,
+            row.tx_hash,
+            row.merkle_root,
+            row.merkle_proof,
+            row.chain_network,
+        )
+        if not anchor_ok:
+            return {
+                "valid": False,
+                "broken_at_seq": row.seq,
+                "checked": checked,
+                "on_chain_status": "mismatch",
+                "on_chain_verified": on_chain_verified,
+                "on_chain_simulated": on_chain_simulated,
+                "on_chain_unreachable": on_chain_unreachable,
+            }
+        if anchor_state == "verified":
+            on_chain_verified += 1
+        elif anchor_state == "rpc_unreachable":
+            on_chain_unreachable += 1
+        else:
+            on_chain_simulated += 1
+        expected_prev = row.hash
+
+    if on_chain_unreachable > 0:
+        overall = "rpc_unreachable"
+    elif on_chain_verified > 0:
+        overall = "verified"
+    else:
+        overall = "simulated"
+
+    return {
+        "valid": True,
+        "broken_at_seq": None,
+        "checked": checked,
+        "on_chain_status": overall,
+        "on_chain_verified": on_chain_verified,
+        "on_chain_simulated": on_chain_simulated,
+        "on_chain_unreachable": on_chain_unreachable,
+    }
+
+
 def verify_chain(db: Session) -> dict:
     """Recompute every hash in seq order and report the first mismatch.
 
@@ -144,26 +229,12 @@ def verify_chain(db: Session) -> dict:
     middle - the next row's prev_hash then points at a hash that is no longer
     its predecessor's.
     """
-    rows = db.execute(select(AuditLog).order_by(AuditLog.seq)).scalars().all()
-
-    expected_prev = GENESIS_PREV_HASH
-    checked = 0
-    for row in rows:
-        checked += 1
-        if row.prev_hash != expected_prev:
-            return {"valid": False, "broken_at_seq": row.seq, "checked": checked}
-        if compute_hash(
-            row.seq, row.user_id, row.action, row.resource_type,
-            row.resource_id, row.timestamp, row.details, row.prev_hash,
-        ) != row.hash:
-            return {"valid": False, "broken_at_seq": row.seq, "checked": checked}
-        if not verify_anchor(
-            row.hash, row.seq, row.action, row.tx_hash, row.merkle_root, row.merkle_proof
-        ):
-            return {"valid": False, "broken_at_seq": row.seq, "checked": checked}
-        expected_prev = row.hash
-
-    return {"valid": True, "broken_at_seq": None, "checked": checked}
+    res = verify_chain_detailed(db)
+    return {
+        "valid": res["valid"],
+        "broken_at_seq": res["broken_at_seq"],
+        "checked": res["checked"],
+    }
 
 
 def chain_length(db: Session) -> int:

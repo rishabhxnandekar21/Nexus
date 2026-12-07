@@ -10,10 +10,11 @@ from collections import Counter
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app import analysis, llm
+from app import analysis, detective, llm
 from app.audit import audited
 from app.database import get_db
 from app.graph import build_graph, can_see_entity, entity_scope, relationship_scope
@@ -40,7 +41,7 @@ def _run_filters(db: Session, user: User, filters: dict) -> list[Entity]:
     `.where(None)` matches nothing in SQLAlchemy 2.x, which silently gave an
     admin an empty result set the first time this was written.
     """
-    stmt = select(Entity)
+    stmt = select(Entity).where(Entity.is_deleted.is_(False))
     scope = entity_scope(user)
     if scope is not None:
         stmt = stmt.where(scope)
@@ -114,13 +115,31 @@ def natural_language(
     )
 
 
+class ChatQueryRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    case_id: int | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
 @router.post("/chat")
 def investigative_chat(
-    payload: NLQueryRequest,
+    payload: ChatQueryRequest,
     user: User = Depends(audited("chat_query", "query")),
     db: Session = Depends(get_db),
 ) -> dict:
-    """Data-aware investigative chatbot: searches entities, cases, case files, patterns, and common links."""
+    """Data-aware investigative chatbot: supports case context + global scoped search."""
+    if payload.case_id is not None and can_see_entity(db, user, payload.case_id):
+        case_res = detective.chat_with_case(db, user, payload.case_id, payload.question, payload.history)
+        return {
+            "answer": case_res["answer"],
+            "interpretation": f"Case #{payload.case_id} Detective AI",
+            "citations": case_res["citations"],
+            "file_hits": case_res["file_snippets"],
+            "patterns": [],
+            "connection": None,
+            "from_cache": case_res["mode"] != "llm",
+        }
+
     q = payload.question.strip()
     q_lower = q.lower()
 

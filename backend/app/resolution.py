@@ -33,7 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import write_audit
-from app.models import Entity, Relationship, ResolutionCandidate, User
+from app.models import CaseFile, Entity, IngestJob, Relationship, ResolutionCandidate, User
 
 WEIGHTS: dict[str, float] = {
     "name_similarity": 0.35,
@@ -90,7 +90,9 @@ def name_similarity(a: list[str], b: list[str]) -> float:
 
 def _load_records(db: Session) -> dict[int, Record]:
     records: dict[int, Record] = {}
-    for row in db.scalars(select(Entity).where(Entity.entity_type == "person")):
+    for row in db.scalars(
+        select(Entity).where(Entity.entity_type == "person", Entity.is_deleted.is_(False))
+    ):
         attrs = row.attributes or {}
         raw_dob = attrs.get("dob")
         records[row.id] = Record(
@@ -294,6 +296,10 @@ def confirm(db: Session, user: User, candidate: ResolutionCandidate) -> dict:
             (ResolutionCandidate.entity_a_id == drop_id)
             | (ResolutionCandidate.entity_b_id == drop_id))):
         db.delete(row)
+    for cf in db.scalars(select(CaseFile).where(CaseFile.case_entity_id == drop_id)):
+        cf.case_entity_id = keep_id
+    for job in db.scalars(select(IngestJob).where(IngestJob.target_case_id == drop_id)):
+        job.target_case_id = keep_id
     # Flush before removing the entity, not with it. models.py declares the
     # foreign keys but no ORM relationship(), so SQLAlchemy does not know
     # resolution_candidates depends on entities and is free to order the entity

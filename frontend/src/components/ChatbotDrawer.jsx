@@ -20,11 +20,12 @@ export default function ChatbotDrawer() {
     e.preventDefault()
     const q = question.trim()
     if (!q || busy) return
+    const history = messages.slice(-6).map((m) => ({ role: m.role, text: m.text }))
     setMessages((prev) => [...prev, { role: 'user', text: q }])
     setQuestion('')
     setBusy(true)
     client
-      .post('/query/chat', { question: q })
+      .post('/query/chat', { question: q, history })
       .then((r) => {
         setMessages((prev) => [
           ...prev,

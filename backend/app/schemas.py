@@ -434,6 +434,10 @@ class VerifyResponse(BaseModel):
     valid: bool
     broken_at_seq: int | None = None
     checked: int
+    on_chain_status: str = "simulated"
+    on_chain_verified: int = 0
+    on_chain_simulated: int = 0
+    on_chain_unreachable: int = 0
 
 
 # --------------------------------------------------------------------------

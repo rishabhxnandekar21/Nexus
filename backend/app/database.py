@@ -6,7 +6,7 @@ protocol in TEAM-WORKFLOW.md Section 6.
 
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
@@ -39,3 +39,17 @@ def init_db() -> None:
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+
+def ensure_schema() -> None:
+    """Create missing tables and idempotently add new columns to existing ones."""
+    init_db()
+    statements = [
+        "ALTER TABLE detected_patterns ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'unreviewed'",
+        "ALTER TABLE detected_patterns ADD COLUMN IF NOT EXISTS pattern_key VARCHAR(160)",
+        "ALTER TABLE detected_patterns ADD COLUMN IF NOT EXISTS reviewed_by INTEGER REFERENCES users(id)",
+        "ALTER TABLE detected_patterns ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ",
+    ]
+    with engine.begin() as conn:
+        for stmt in statements:
+            conn.execute(text(stmt))

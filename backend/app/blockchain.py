@@ -128,6 +128,55 @@ def anchor_audit_hash(row_hash: str, seq: int, action: str) -> tuple[str, int, s
     return (tx_hash, blk, net, root, proofs[0])
 
 
+def verify_anchor_detailed(
+    row_hash: str,
+    seq: int,
+    action: str,
+    stored_tx_hash: str | None,
+    merkle_root: str | None = None,
+    merkle_proof: list[str] | None = None,
+    chain_network: str | None = None,
+) -> tuple[bool, str]:
+    """Verify local Merkle proof and, when EVM-anchored, query the smart contract.
+
+    Returns (is_consistent, status) where status is one of:
+    'verified', 'simulated', 'rpc_unreachable', or 'mismatch'.
+    """
+    if merkle_root:
+        if not verify_merkle_proof(row_hash, merkle_proof or [], merkle_root):
+            return False, "mismatch"
+
+    if stored_tx_hash and len(stored_tx_hash.removeprefix("0x")) != 64:
+        return False, "mismatch"
+
+    if chain_network == "local-evm-sim" or not chain_network:
+        return True, "simulated"
+
+    if merkle_root and stored_tx_hash:
+        rpc_url, contract_addr = _contract_config()
+        if not rpc_url or not contract_addr:
+            return True, "rpc_unreachable"
+        try:
+            from web3 import Web3  # type: ignore
+
+            w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 2}))
+            if not w3.is_connected():
+                return True, "rpc_unreachable"
+            contract = w3.eth.contract(address=contract_addr, abi=_ABI)
+            on_chain_ok = contract.functions.verifyMerkleProof(
+                bytes.fromhex(merkle_root),
+                bytes.fromhex(row_hash),
+                [bytes.fromhex(p) for p in (merkle_proof or [])],
+            ).call()
+            if on_chain_ok is False:
+                return False, "mismatch"
+            return True, "verified"
+        except Exception:
+            return True, "rpc_unreachable"
+
+    return True, "simulated"
+
+
 def verify_anchor(
     row_hash: str,
     seq: int,
@@ -136,26 +185,7 @@ def verify_anchor(
     merkle_root: str | None = None,
     merkle_proof: list[str] | None = None,
 ) -> bool:
-    if merkle_root:
-        if not verify_merkle_proof(row_hash, merkle_proof or [], merkle_root):
-            return False
-        rpc_url, contract_addr = _contract_config()
-        if rpc_url and contract_addr and stored_tx_hash:
-            try:
-                from web3 import Web3  # type: ignore
-
-                w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 2}))
-                if w3.is_connected():
-                    contract = w3.eth.contract(address=contract_addr, abi=_ABI)
-                    on_chain_ok = contract.functions.verifyMerkleProof(
-                        bytes.fromhex(merkle_root),
-                        bytes.fromhex(row_hash),
-                        [bytes.fromhex(p) for p in (merkle_proof or [])],
-                    ).call()
-                    if on_chain_ok is False:
-                        return False
-            except Exception:
-                pass
-    if not stored_tx_hash:
-        return True
-    return len(stored_tx_hash.removeprefix("0x")) == 64
+    ok, _ = verify_anchor_detailed(
+        row_hash, seq, action, stored_tx_hash, merkle_root, merkle_proof
+    )
+    return ok

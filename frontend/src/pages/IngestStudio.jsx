@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import client from '../api/client'
@@ -10,6 +10,8 @@ const FLAG_TONES = {
   info: 'border-sky-700 bg-sky-950/50 text-sky-200',
 }
 
+const ENTITY_TYPES = ['person', 'crime_event', 'phone', 'vehicle', 'location', 'organization']
+
 export default function IngestStudio() {
   const [searchParams] = useSearchParams()
   const initialCaseId = searchParams.get('case_id') ?? ''
@@ -18,10 +20,15 @@ export default function IngestStudio() {
   const [targetCaseId, setTargetCaseId] = useState(initialCaseId)
   const [uploading, setUploading] = useState(false)
   const [jobs, setJobs] = useState([])
+  const [connectors, setConnectors] = useState([])
+  const [syncingId, setSyncingId] = useState(null)
   const [loadingJobs, setLoadingJobs] = useState(true)
   const [busyId, setBusyId] = useState(null)
   const [error, setError] = useState('')
   const [statusMsg, setStatusMsg] = useState('')
+
+  // Editable staging drafts keyed by jobId: { is_shared, entities, relationships }
+  const [drafts, setDrafts] = useState({})
 
   // Single-record quick entry state
   const [singleName, setSingleName] = useState('')
@@ -30,18 +37,40 @@ export default function IngestStudio() {
   const [singleLat, setSingleLat] = useState('')
   const [singleLng, setSingleLng] = useState('')
 
-  const loadJobs = useCallback(() => {
-    setLoadingJobs(true)
-    client
-      .get('/ingest/jobs')
-      .then((r) => setJobs(r.data))
-      .catch(() => setError('Could not load staged ingestion jobs.'))
-      .finally(() => setLoadingJobs(false))
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([client.get('/ingest/jobs'), client.get('/ingest/connectors')])
+      .then(([jobsRes, connRes]) => {
+        if (cancelled) return
+        setJobs(jobsRes.data)
+        setConnectors(connRes.data)
+      })
+      .catch(() => !cancelled && setError('Could not load staged ingestion jobs.'))
+      .finally(() => !cancelled && setLoadingJobs(false))
+    return () => {
+      cancelled = true
+    }
   }, [])
 
-  useEffect(() => {
-    loadJobs()
-  }, [loadJobs])
+  const getDraft = (job) => {
+    if (drafts[job.id]) return drafts[job.id]
+    return {
+      is_shared: false,
+      entities: (job.staged_payload?.entities ?? []).map((e) => ({ include: true, ...e })),
+      relationships: (job.staged_payload?.relationships ?? []).map((r) => ({ include: true, ...r })),
+    }
+  }
+
+  const updateDraft = (job, updater) => {
+    setDrafts((prev) => {
+      const base = prev[job.id] ?? {
+        is_shared: false,
+        entities: (job.staged_payload?.entities ?? []).map((e) => ({ include: true, ...e })),
+        relationships: (job.staged_payload?.relationships ?? []).map((r) => ({ include: true, ...r })),
+      }
+      return { ...prev, [job.id]: updater(base) }
+    })
+  }
 
   const handleStageUpload = (e) => {
     e.preventDefault()
@@ -65,18 +94,45 @@ export default function IngestStudio() {
       .finally(() => setUploading(false))
   }
 
-  const handleDecision = (jobId, action) => {
-    setBusyId(jobId)
+  const handleSyncConnector = (connectorId) => {
+    setSyncingId(connectorId)
     setError('')
     setStatusMsg('')
     client
-      .post(`/ingest/${jobId}/${action}`)
+      .post(`/ingest/sync/${connectorId}`, {
+        target_case_id: targetCaseId.trim() ? Number(targetCaseId.trim()) : null,
+      })
       .then((r) => {
-        setJobs((prev) => prev.map((j) => (j.id === jobId ? r.data : j)))
+        setJobs((prev) => [r.data, ...prev])
+        setStatusMsg(`Synced "${r.data.filename}" into staging queue — review and approve to commit.`)
+      })
+      .catch((err) => setError(err.response?.data?.detail ?? `Connector ${connectorId} failed.`))
+      .finally(() => setSyncingId(null))
+  }
+
+  const handleDecision = (job, action) => {
+    setBusyId(job.id)
+    setError('')
+    setStatusMsg('')
+    const draft = getDraft(job)
+    const body =
+      action === 'approve'
+        ? {
+            is_shared: draft.is_shared,
+            entities: draft.entities,
+            relationships: draft.relationships,
+            acknowledged_flags: (job.flags ?? []).map((f) => f.message),
+          }
+        : undefined
+
+    client
+      .post(`/ingest/${job.id}/${action}`, body)
+      .then((r) => {
+        setJobs((prev) => prev.map((j) => (j.id === job.id ? r.data : j)))
         setStatusMsg(
           action === 'approve'
-            ? `Job #${jobId} approved and committed to PostgreSQL.`
-            : `Job #${jobId} rejected and discarded.`,
+            ? `Job #${job.id} approved and committed to PostgreSQL (${draft.is_shared ? 'shared' : 'agency-private'}).`
+            : `Job #${job.id} rejected and discarded.`,
         )
       })
       .catch((err) => setError(err.response?.data?.detail ?? `Could not ${action} job.`))
@@ -93,7 +149,7 @@ export default function IngestStudio() {
         entity_type: singleType,
         name: singleName.trim(),
         source_ref: singleRef.trim() || null,
-        is_shared: true,
+        is_shared: false,
         latitude: singleLat ? Number(singleLat) : null,
         longitude: singleLng ? Number(singleLng) : null,
       })
@@ -110,10 +166,10 @@ export default function IngestStudio() {
   return (
     <div className="space-y-6">
       <header>
-        <h2 className="text-xl font-semibold text-white">Universal Data Upload &amp; AI Verification</h2>
+        <h2 className="text-xl font-semibold text-white">Data Intelligence &amp; Sovereign Staging Gate</h2>
         <p className="mt-1 text-sm text-slate-400">
-          Upload any format (PDF, TXT, CSV, XLSX, JSON, or missing case files). AI extracts entities,
-          checks authenticity, and flags common links—requiring your approval before committing to the DB.
+          Connect police, government registry, and approved external feeds or upload files (PDF, TXT, CSV, XLSX, JSON).
+          Review, edit, and control cross-agency sharing before committing anything to the DB.
         </p>
       </header>
 
@@ -122,6 +178,40 @@ export default function IngestStudio() {
         <div className="rounded border border-emerald-700 bg-emerald-950/60 px-4 py-2.5 text-sm text-emerald-200">
           {statusMsg}
         </div>
+      )}
+
+      {connectors.length > 0 && (
+        <section className="space-y-2.5 rounded-lg border border-slate-700 bg-slate-800/80 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+              Source Connectors (Staged for Human Approval)
+            </h3>
+            <span className="font-mono text-[11px] text-amber-300">
+              Gate 1: Syncs never auto-commit to graph
+            </span>
+          </div>
+          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            {connectors.map((c) => (
+              <div key={c.id} className="flex flex-col justify-between rounded border border-slate-700 bg-slate-900 p-3">
+                <div>
+                  <span className="rounded bg-sky-950 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                    {c.source_type}
+                  </span>
+                  <p className="mt-1.5 text-sm font-medium text-white">{c.name}</p>
+                  <p className="mt-1 text-xs text-slate-400">{c.description}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingId === c.id}
+                  onClick={() => handleSyncConnector(c.id)}
+                  className="mt-3 rounded border border-sky-700 bg-sky-950/40 px-2.5 py-1 text-xs font-medium text-sky-200 hover:bg-sky-800 disabled:opacity-50"
+                >
+                  {syncingId === c.id ? 'Staging…' : 'Pull & Stage Feed'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -139,7 +229,7 @@ export default function IngestStudio() {
           />
           <div>
             <label className="block text-xs text-slate-400">
-              Attach to Existing Case ID (optional — for missing case files)
+              Attach to Existing Case ID (optional — for missing case files &amp; connector syncs)
             </label>
             <input
               value={targetCaseId}
@@ -216,20 +306,20 @@ export default function IngestStudio() {
 
       <section className="space-y-3">
         <h3 className="text-lg font-semibold text-white">
-          AI Extraction &amp; Authenticity Review Queue ({jobs.length})
+          AI Extraction &amp; Editable Human Review Queue ({jobs.length})
         </h3>
         {loadingJobs ? (
           <Notice tone="loading" title="Loading ingestion queue…" />
         ) : jobs.length === 0 ? (
           <Notice tone="empty" title="No staged uploads">
-            Upload a file above to see AI classification, authenticity score, flags, and common links.
+            Upload a file or pull a source connector above to review extracted entities, authenticity score, and common links.
           </Notice>
         ) : (
           jobs.map((job) => {
             const pct = Math.round((job.authenticity_score ?? 0) * 100)
             const pending = job.status === 'pending_approval'
-            const entities = job.staged_payload?.entities ?? []
-            const rels = job.staged_payload?.relationships ?? []
+            const draft = getDraft(job)
+            const fileHash = job.staged_payload?.file_hash
             return (
               <article
                 key={job.id}
@@ -251,6 +341,11 @@ export default function IngestStudio() {
                   >
                     AI Authenticity: {pct}%
                   </span>
+                  {fileHash && (
+                    <span className="font-mono text-[11px] text-slate-400" title={fileHash}>
+                      SHA256: {fileHash.slice(0, 12)}…
+                    </span>
+                  )}
                   <span className="ml-auto rounded bg-slate-900 px-2 py-0.5 text-xs text-slate-300">
                     {job.status.replace(/_/g, ' ')}
                   </span>
@@ -285,24 +380,92 @@ export default function IngestStudio() {
                 <div className="grid gap-3 md:grid-cols-2">
                   <div className="rounded border border-slate-700 bg-slate-900 p-3">
                     <p className="text-xs font-semibold text-slate-400">
-                      Extracted Entities ({entities.length})
+                      Extracted Entities ({draft.entities.length}) {pending && '— Editable'}
                     </p>
-                    <ul className="mt-1.5 max-h-36 space-y-1 overflow-y-auto text-xs text-slate-200">
-                      {entities.slice(0, 20).map((e, i) => (
-                        <li key={i}>
-                          <span className="text-sky-300">[{e.entity_type}]</span> {e.name}
+                    <ul className="mt-2 max-h-48 space-y-1.5 overflow-y-auto text-xs text-slate-200">
+                      {draft.entities.slice(0, 25).map((e, i) => (
+                        <li key={i} className="flex items-center gap-1.5">
+                          {pending && (
+                            <input
+                              type="checkbox"
+                              checked={e.include !== false}
+                              onChange={(ev) =>
+                                updateDraft(job, (d) => ({
+                                  ...d,
+                                  entities: d.entities.map((item, idx) =>
+                                    idx === i ? { ...item, include: ev.target.checked } : item,
+                                  ),
+                                }))
+                              }
+                            />
+                          )}
+                          {pending ? (
+                            <>
+                              <select
+                                value={e.entity_type}
+                                onChange={(ev) =>
+                                  updateDraft(job, (d) => ({
+                                    ...d,
+                                    entities: d.entities.map((item, idx) =>
+                                      idx === i ? { ...item, entity_type: ev.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[11px] text-sky-300"
+                              >
+                                {ENTITY_TYPES.map((t) => (
+                                  <option key={t} value={t}>
+                                    {t}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                value={e.name}
+                                onChange={(ev) =>
+                                  updateDraft(job, (d) => ({
+                                    ...d,
+                                    entities: d.entities.map((item, idx) =>
+                                      idx === i ? { ...item, name: ev.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                                className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-xs text-white"
+                              />
+                            </>
+                          ) : (
+                            <span>
+                              <span className="text-sky-300">[{e.entity_type}]</span> {e.name}
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>
                   </div>
+
                   <div className="rounded border border-slate-700 bg-slate-900 p-3">
                     <p className="text-xs font-semibold text-slate-400">
-                      Extracted Relationships ({rels.length})
+                      Extracted Relationships ({draft.relationships.length})
                     </p>
-                    <ul className="mt-1.5 max-h-36 space-y-1 overflow-y-auto text-xs text-slate-200">
-                      {rels.slice(0, 20).map((r, i) => (
-                        <li key={i}>
-                          {r.src_temp_id} — <em>{r.rel_type}</em> → {r.dst_temp_id} ({r.valid_from})
+                    <ul className="mt-2 max-h-48 space-y-1 overflow-y-auto text-xs text-slate-200">
+                      {draft.relationships.slice(0, 25).map((r, i) => (
+                        <li key={i} className="flex items-center gap-1.5">
+                          {pending && (
+                            <input
+                              type="checkbox"
+                              checked={r.include !== false}
+                              onChange={(ev) =>
+                                updateDraft(job, (d) => ({
+                                  ...d,
+                                  relationships: d.relationships.map((item, idx) =>
+                                    idx === i ? { ...item, include: ev.target.checked } : item,
+                                  ),
+                                }))
+                              }
+                            />
+                          )}
+                          <span>
+                            {r.src_temp_id} — <em>{r.rel_type}</em> → {r.dst_temp_id} ({r.valid_from})
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -310,23 +473,35 @@ export default function IngestStudio() {
                 </div>
 
                 {pending && (
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={busyId === job.id}
-                      onClick={() => handleDecision(job.id, 'approve')}
-                      className="rounded bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
-                    >
-                      Approve &amp; Commit to DB
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyId === job.id}
-                      onClick={() => handleDecision(job.id, 'reject')}
-                      className="rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50"
-                    >
-                      Reject
-                    </button>
+                  <div className="flex flex-wrap items-center gap-3 border-t border-slate-700 pt-2">
+                    <label className="flex items-center gap-2 text-xs text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={draft.is_shared}
+                        onChange={(ev) =>
+                          updateDraft(job, (d) => ({ ...d, is_shared: ev.target.checked }))
+                        }
+                      />
+                      Share committed records across agencies (<code>is_shared</code>)
+                    </label>
+                    <div className="ml-auto flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busyId === job.id}
+                        onClick={() => handleDecision(job, 'approve')}
+                        className="rounded bg-emerald-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-600 disabled:opacity-50"
+                      >
+                        Approve &amp; Commit to DB
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === job.id}
+                        onClick={() => handleDecision(job, 'reject')}
+                        className="rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50"
+                      >
+                        Reject
+                      </button>
+                    </div>
                   </div>
                 )}
               </article>

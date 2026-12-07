@@ -17,7 +17,18 @@ from sqlalchemy.orm import Session
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.database import engine  # noqa: E402
-from app.models import AuditLog, Entity, Relationship, ResolutionCandidate  # noqa: E402
+from app.models import (  # noqa: E402
+    AuditLog,
+    CaseFile,
+    CaseNote,
+    CaseTask,
+    CaseWorkflow,
+    DetectedPattern,
+    Entity,
+    IngestJob,
+    Relationship,
+    ResolutionCandidate,
+)
 
 
 @pytest.fixture
@@ -32,6 +43,12 @@ def db():
     # ambient rows is worse than no test. Children first, for the foreign keys.
     session.execute(delete(ResolutionCandidate))
     session.execute(delete(Relationship))
+    session.execute(delete(CaseTask))
+    session.execute(delete(CaseNote))
+    session.execute(delete(CaseWorkflow))
+    session.execute(delete(CaseFile))
+    session.execute(delete(IngestJob))
+    session.execute(delete(DetectedPattern))
     session.execute(delete(Entity))
     session.execute(delete(AuditLog))
     session.flush()

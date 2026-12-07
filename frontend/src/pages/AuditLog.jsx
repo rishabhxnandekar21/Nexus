@@ -106,17 +106,34 @@ export default function AuditLog() {
           </button>
 
           {result && (
-            <span
-              className={`rounded px-2 py-1 text-sm font-medium ${
-                result.valid
-                  ? 'bg-emerald-900/60 text-emerald-200'
-                  : 'bg-red-900/60 text-red-200'
-              }`}
-            >
-              {result.valid
-                ? `Chain valid — ${result.checked} rows recomputed`
-                : `Chain BROKEN at seq ${result.broken_at_seq} — ${result.checked} rows checked`}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded px-2 py-1 text-sm font-medium ${
+                  result.valid
+                    ? 'bg-emerald-900/60 text-emerald-200'
+                    : 'bg-red-900/60 text-red-200'
+                }`}
+              >
+                {result.valid
+                  ? `Chain valid — ${result.checked} rows recomputed`
+                  : `Chain BROKEN at seq ${result.broken_at_seq} — ${result.checked} rows checked`}
+              </span>
+              <span
+                className={`rounded px-2 py-1 font-mono text-xs ${
+                  result.on_chain_status === 'verified'
+                    ? 'bg-sky-900/60 text-sky-200'
+                    : result.on_chain_status === 'rpc_unreachable'
+                      ? 'bg-amber-900/60 text-amber-200'
+                      : result.on_chain_status === 'mismatch'
+                        ? 'bg-red-900/60 text-red-200'
+                        : 'bg-slate-700 text-slate-300'
+                }`}
+              >
+                EVM: {result.on_chain_status ?? 'simulated'}
+                {result.on_chain_verified > 0 ? ` (${result.on_chain_verified} verified)` : ''}
+                {result.on_chain_unreachable > 0 ? ` (${result.on_chain_unreachable} unreachable)` : ''}
+              </span>
+            </div>
           )}
 
           <p className="ml-auto text-xs text-slate-500">

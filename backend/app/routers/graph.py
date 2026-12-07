@@ -3,6 +3,7 @@
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from pydantic import BaseModel
@@ -11,7 +12,7 @@ from app import analysis
 from app.audit import audited
 from app.database import get_db
 from app.graph import analyse, build_graph, can_see_entity, shortest_path, to_cytoscape
-from app.models import User
+from app.models import CaseFile, User
 from app.schemas import (
     AnalyticsResponse,
     GraphResponse,
@@ -32,6 +33,7 @@ def get_graph(
     date_from: date | None = Query(default=None, alias="from"),
     date_to: date | None = Query(default=None, alias="to"),
     types: str | None = Query(default=None, description="comma-separated entity types"),
+    include_predicted: bool = Query(default=False, description="overlay dashed Adamic-Adar suggestions"),
     user: User = Depends(audited("read", "graph")),
     db: Session = Depends(get_db),
 ) -> GraphResponse:
@@ -57,6 +59,34 @@ def get_graph(
         types=[t.strip() for t in types.split(",") if t.strip()] if types else None,
     )
     elements = to_cytoscape(graph)
+    if include_predicted and graph.number_of_nodes() >= 3:
+        seen_pred: set[tuple[int, int]] = set()
+        seeds = [center] if center is not None else [
+            n for n, _ in sorted(graph.degree, key=lambda pair: pair[1], reverse=True)[:5]
+        ]
+        for seed_id in seeds:
+            for pred in analysis.predict_links(graph, seed_id, k=3):
+                a, b = pred["source_entity_id"], pred["target_entity_id"]
+                pair = (min(a, b), max(a, b))
+                if pair in seen_pred or len(seen_pred) >= 12:
+                    continue
+                seen_pred.add(pair)
+                elements["edges"].append(
+                    {
+                        "data": {
+                            "id": f"pred-{pair[0]}-{pair[1]}",
+                            "source": str(a),
+                            "target": str(b),
+                            "label": f"predicted ({pred['adamic_adar']:.2f})",
+                            "rel_type": "predicted_link",
+                            "confidence": min(0.95, pred["adamic_adar"]),
+                            "valid_from": date.today().isoformat(),
+                            "valid_to": None,
+                            "agency_code": "DISCOVER_AI",
+                            "predicted": True,
+                        }
+                    }
+                )
     return GraphResponse(
         nodes=elements["nodes"],
         edges=elements["edges"],
@@ -178,4 +208,29 @@ def post_connect_probability(
         if not can_see_entity(db, user, eid):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
     graph = build_graph(db, user)
-    return analysis.connect_probability(graph, payload.entity_a_id, payload.entity_b_id)
+    text_map: dict[int, str] = {}
+    f_stmt = select(CaseFile).where(
+        CaseFile.case_entity_id.in_([payload.entity_a_id, payload.entity_b_id])
+    )
+    if user.role != "admin":
+        f_stmt = f_stmt.where(CaseFile.agency_id == user.agency_id)
+    for cf in db.scalars(f_stmt).all():
+        text_map[cf.case_entity_id] = (text_map.get(cf.case_entity_id, "") + " " + (cf.raw_text or "")).strip()
+    return analysis.connect_probability(graph, payload.entity_a_id, payload.entity_b_id, text_map=text_map)
+
+
+@router.get("/root-subgraph")
+def get_root_subgraph(
+    ids: str = Query(description="Comma-separated 2-5 entity/case IDs"),
+    user: User = Depends(audited("root_subgraph", "graph")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Find the minimal connecting root subgraph across 2-5 visible entities or cases."""
+    parsed = [int(x.strip()) for x in ids.split(",") if x.strip().isdigit()][:5]
+    if len(parsed) < 2:
+        raise HTTPException(status_code=422, detail="provide at least 2 valid entity ids")
+    for eid in parsed:
+        if not can_see_entity(db, user, eid):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
+    graph = build_graph(db, user)
+    return analysis.root_subgraph(graph, parsed)

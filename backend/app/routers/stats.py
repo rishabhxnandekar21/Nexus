@@ -48,7 +48,7 @@ def stats(
     by_type = [
         TypeCount(entity_type=row[0], count=row[1])
         for row in db.execute(
-            scoped(select(Entity.entity_type, func.count()), e_scope)
+            scoped(select(Entity.entity_type, func.count()).where(Entity.is_deleted.is_(False)), e_scope)
             .group_by(Entity.entity_type)
             .order_by(func.count().desc())
         )
@@ -79,7 +79,9 @@ def stats(
         )
     ]
 
-    entities = db.scalar(scoped(select(func.count()).select_from(Entity), e_scope))
+    entities = db.scalar(
+        scoped(select(func.count()).select_from(Entity).where(Entity.is_deleted.is_(False)), e_scope)
+    )
     relationships = db.scalar(
         scoped(select(func.count()).select_from(Relationship), r_scope))
 

@@ -1,12 +1,15 @@
 """Universal ingestion routes with mandatory AI authenticity & human approval gate (F1)."""
 
+import hashlib
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit import audited, write_audit
+from app.connectors import CONNECTOR_CATALOG, payload_digest, run_connector
 from app.database import get_db
 from app.events import bus
 from app.graph import can_see_entity
@@ -29,6 +32,7 @@ async def stage_upload(
 
     raw_bytes = await file.read()
     filename = file.filename or "upload.txt"
+    file_hash = hashlib.sha256(raw_bytes).hexdigest()
     fmt, raw_text, rows = parse_file(filename, raw_bytes)
     domain, extracted = classify_and_extract(filename, raw_text, rows)
     auth_score, flags, links_found = analyze_authenticity_and_links(
@@ -42,7 +46,59 @@ async def stage_upload(
         status="pending_approval",
         authenticity_score=auth_score,
         flags=flags,
-        staged_payload={"raw_text": raw_text[:12000], **extracted},
+        staged_payload={"raw_text": raw_text[:12000], "file_hash": file_hash, **extracted},
+        links_found=links_found,
+        target_case_id=target_case_id,
+        agency_id=user.agency_id,
+        created_by=user.id,
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return _job_out(job)
+
+
+class ConnectorSyncRequest(BaseModel):
+    target_case_id: int | None = None
+    limit: int = 12
+
+
+@router.get("/connectors")
+def list_connectors(user: User = Depends(audited("list_connectors", "ingest_job"))) -> list[dict]:
+    """List available police, government registry, and external source adapters."""
+    return [{"id": cid, **meta} for cid, meta in CONNECTOR_CATALOG.items()]
+
+
+@router.post("/sync/{connector_name}", status_code=status.HTTP_201_CREATED)
+def sync_connector(
+    connector_name: str,
+    payload: ConnectorSyncRequest | None = Body(default=None),
+    user: User = Depends(audited("ingest_connector_sync", "ingest_job")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Pull records from a source connector into human-gated staging (`pending_approval`)."""
+    if connector_name not in CONNECTOR_CATALOG:
+        raise HTTPException(status_code=404, detail=f"unknown connector '{connector_name}'")
+    target_case_id = payload.target_case_id if payload else None
+    if target_case_id is not None and not can_see_entity(db, user, target_case_id):
+        raise HTTPException(status_code=404, detail=f"no case with id {target_case_id}")
+
+    filename, fmt, domain, raw_text, extracted = run_connector(
+        connector_name, limit=(payload.limit if payload else 12)
+    )
+    file_hash = payload_digest(extracted, raw_text)
+    auth_score, flags, links_found = analyze_authenticity_and_links(
+        db, user, extracted, raw_text, target_case_id
+    )
+
+    job = IngestJob(
+        filename=filename,
+        detected_format=fmt,
+        detected_domain=domain,
+        status="pending_approval",
+        authenticity_score=auth_score,
+        flags=flags,
+        staged_payload={"raw_text": raw_text[:12000], "file_hash": file_hash, **extracted},
         links_found=links_found,
         target_case_id=target_case_id,
         agency_id=user.agency_id,
@@ -68,9 +124,17 @@ def list_jobs(
     return [_job_out(j) for j in db.scalars(stmt).all()]
 
 
+class ApproveIngestRequest(BaseModel):
+    is_shared: bool = False
+    entities: list[dict] | None = None
+    relationships: list[dict] | None = None
+    acknowledged_flags: list[str] = []
+
+
 @router.post("/{job_id}/approve")
 def approve_job(
     job_id: int,
+    decision: ApproveIngestRequest | None = Body(default=None),
     user: User = Depends(audited("ingest_approve", "ingest_job")),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -83,7 +147,15 @@ def approve_job(
     if job.status != "pending_approval":
         raise HTTPException(status_code=409, detail=f"job {job_id} is already {job.status}")
 
-    payload = job.staged_payload or {}
+    payload = dict(job.staged_payload or {})
+    if decision is not None:
+        if decision.entities is not None:
+            payload["entities"] = decision.entities
+        if decision.relationships is not None:
+            payload["relationships"] = decision.relationships
+        job.staged_payload = payload
+
+    default_shared = bool(decision.is_shared) if decision is not None else False
     temp_to_real: dict[str, int] = {}
     link_map = {
         lk["extracted_temp_id"]: lk["existing_entity_id"]
@@ -93,6 +165,8 @@ def approve_job(
 
     created_entities = 0
     for item in payload.get("entities") or []:
+        if item.get("include") is False:
+            continue
         tid = item.get("temp_id")
         if tid in link_map:
             temp_to_real[tid] = link_map[tid]
@@ -100,13 +174,14 @@ def approve_job(
         etype = item.get("entity_type") or "person"
         if etype not in ("person", "vehicle", "location", "phone", "organization", "crime_event"):
             etype = "person"
+        ent_shared = bool(item["is_shared"]) if "is_shared" in item else default_shared
         ent = Entity(
             entity_type=etype,
             name=str(item.get("name") or "Unknown")[:200],
             attributes=item.get("attributes") or {},
             agency_id=job.agency_id,
             source_ref=item.get("source_ref") or job.filename[:100],
-            is_shared=True,
+            is_shared=ent_shared,
             latitude=item.get("latitude"),
             longitude=item.get("longitude"),
         )
@@ -118,6 +193,8 @@ def approve_job(
 
     created_rels = 0
     for rel in payload.get("relationships") or []:
+        if rel.get("include") is False:
+            continue
         src_id = temp_to_real.get(rel.get("src_temp_id"))
         dst_id = temp_to_real.get(rel.get("dst_temp_id"))
         if not src_id or not dst_id or src_id == dst_id:
@@ -147,7 +224,12 @@ def approve_job(
                 filename=job.filename,
                 file_type=job.detected_format,
                 raw_text=str(payload.get("raw_text") or ""),
-                metadata_json={"domain": job.detected_domain, "authenticity_score": job.authenticity_score},
+                metadata_json={
+                    "domain": job.detected_domain,
+                    "authenticity_score": job.authenticity_score,
+                    "file_hash": payload.get("file_hash"),
+                    "acknowledged_flags": decision.acknowledged_flags if decision else [],
+                },
                 agency_id=job.agency_id,
                 uploaded_by=user.id,
             )
@@ -176,7 +258,13 @@ def approve_job(
         "ingest_committed",
         "ingest_job",
         str(job.id),
-        {"created_entities": created_entities, "created_rels": created_rels, "filename": job.filename},
+        {
+            "created_entities": created_entities,
+            "created_rels": created_rels,
+            "filename": job.filename,
+            "is_shared": default_shared,
+            "file_hash": payload.get("file_hash"),
+        },
     )
     db.commit()
     db.refresh(job)
@@ -193,6 +281,8 @@ def reject_job(
     job = db.get(IngestJob, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"no ingest job with id {job_id}")
+    if user.role != "admin" and job.agency_id != user.agency_id:
+        raise HTTPException(status_code=403, detail="cannot reject another agency's ingest job")
     if job.status != "pending_approval":
         raise HTTPException(status_code=409, detail=f"job {job_id} is already {job.status}")
     job.status = "rejected"

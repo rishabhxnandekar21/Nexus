@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.audit import audited, verify_chain
+from app.audit import audited, verify_chain_detailed
 from app.database import get_db
 from app.models import AuditLog, User
 from app.schemas import AuditEntryOut, VerifyResponse
@@ -69,4 +69,4 @@ def verify(
     check runs, so it is included in `checked`. That is the honest answer - the
     chain being verified is the chain as it stands now.
     """
-    return VerifyResponse(**verify_chain(db))
+    return VerifyResponse(**verify_chain_detailed(db))
