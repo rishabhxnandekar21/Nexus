@@ -122,7 +122,8 @@ export default function AuditLog() {
                 className={`rounded px-2 py-1 font-mono text-xs ${
                   result.on_chain_status === 'verified'
                     ? 'bg-sky-900/60 text-sky-200'
-                    : result.on_chain_status === 'rpc_unreachable'
+                    : result.on_chain_status === 'rpc_unreachable' ||
+                        result.on_chain_status === 'anchor_missing'
                       ? 'bg-amber-900/60 text-amber-200'
                       : result.on_chain_status === 'mismatch'
                         ? 'bg-red-900/60 text-red-200'
@@ -132,8 +133,20 @@ export default function AuditLog() {
                 EVM: {result.on_chain_status ?? 'simulated'}
                 {result.on_chain_verified > 0 ? ` (${result.on_chain_verified} verified)` : ''}
                 {result.on_chain_unreachable > 0 ? ` (${result.on_chain_unreachable} unreachable)` : ''}
+                {result.on_chain_anchor_missing > 0
+                  ? ` (${result.on_chain_anchor_missing} anchors not on this ledger)`
+                  : ''}
               </span>
             </div>
+          )}
+          {result?.on_chain_anchor_missing > 0 && (
+            <p className="w-full rounded border border-amber-900/60 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+              {result.on_chain_anchor_missing} rows (first: seq {result.first_anchor_missing_seq}) have
+              intact hashes and Merkle proofs, but their Merkle roots are not recorded on the
+              connected EVM node. That is what a restarted local Hardhat node looks like; it
+              cannot by itself prove those rows were not rewritten, so treat their on-chain
+              assurance as lost rather than confirmed.
+            </p>
           )}
 
           <p className="ml-auto text-xs text-slate-500">

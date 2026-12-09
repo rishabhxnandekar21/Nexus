@@ -87,17 +87,23 @@ export default function Cases() {
 
   useEffect(() => {
     const source = new EventSource('/api/events/stream')
+    // Coalesce bursts (see Dashboard.jsx): one refresh after events settle.
+    let timer = null
     source.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data)
         if (msg?.type && msg.type !== 'connected') {
-          setReloads((n) => n + 1)
+          clearTimeout(timer)
+          timer = setTimeout(() => setReloads((n) => n + 1), 1500)
         }
       } catch {
         // ignore keepalives
       }
     }
-    return () => source.close()
+    return () => {
+      clearTimeout(timer)
+      source.close()
+    }
   }, [])
 
   const detail = detailState.id === selectedCaseId ? detailState.data : null

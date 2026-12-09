@@ -23,6 +23,7 @@ from app.blockchain import (
     anchor_audit_hash,
     anchor_merkle_root,
     build_merkle_tree,
+    open_contract,
     verify_anchor_detailed,
 )
 from app.database import get_db
@@ -142,40 +143,48 @@ def write_audit(
 
 
 def verify_chain_detailed(db: Session) -> dict:
-    """Recompute every hash in seq order and classify on-chain anchor status."""
+    """Recompute every hash in seq order and classify on-chain anchor status.
+
+    `valid` / `broken_at_seq` answer one question only: has any row been edited,
+    reordered or deleted (hash chain + Merkle proof). Ledger availability is
+    reported separately, because a reset local Hardhat node used to surface here
+    as "chain broken at seq 1" - a false accusation of tampering.
+    """
     rows = db.execute(select(AuditLog).order_by(AuditLog.seq)).scalars().all()
 
     expected_prev = GENESIS_PREV_HASH
     checked = 0
-    on_chain_verified = 0
-    on_chain_simulated = 0
-    on_chain_unreachable = 0
+    counts = {"verified": 0, "simulated": 0, "rpc_unreachable": 0, "anchor_missing": 0}
+    first_missing: int | None = None
+    first_verified: int | None = None
+    missing_seqs: list[int] = []
+    contract = None  # opened lazily, once, on the first EVM-anchored row
+    root_cache: dict[str, str] = {}  # one ledger lookup per Merkle batch root
+
+    def result(valid: bool, broken_at: int | None, status: str) -> dict:
+        return {
+            "valid": valid,
+            "broken_at_seq": broken_at,
+            "checked": checked,
+            "on_chain_status": status,
+            "on_chain_verified": counts["verified"],
+            "on_chain_simulated": counts["simulated"],
+            "on_chain_unreachable": counts["rpc_unreachable"],
+            "on_chain_anchor_missing": counts["anchor_missing"],
+            "first_anchor_missing_seq": first_missing,
+        }
 
     for row in rows:
         checked += 1
         if row.prev_hash != expected_prev:
-            return {
-                "valid": False,
-                "broken_at_seq": row.seq,
-                "checked": checked,
-                "on_chain_status": "mismatch",
-                "on_chain_verified": on_chain_verified,
-                "on_chain_simulated": on_chain_simulated,
-                "on_chain_unreachable": on_chain_unreachable,
-            }
+            return result(False, row.seq, "mismatch")
         if compute_hash(
             row.seq, row.user_id, row.action, row.resource_type,
             row.resource_id, row.timestamp, row.details, row.prev_hash,
         ) != row.hash:
-            return {
-                "valid": False,
-                "broken_at_seq": row.seq,
-                "checked": checked,
-                "on_chain_status": "mismatch",
-                "on_chain_verified": on_chain_verified,
-                "on_chain_simulated": on_chain_simulated,
-                "on_chain_unreachable": on_chain_unreachable,
-            }
+            return result(False, row.seq, "mismatch")
+        if contract is None and row.chain_network not in (None, "local-evm-sim"):
+            contract = open_contract()
         anchor_ok, anchor_state = verify_anchor_detailed(
             row.hash,
             row.seq,
@@ -184,41 +193,39 @@ def verify_chain_detailed(db: Session) -> dict:
             row.merkle_root,
             row.merkle_proof,
             row.chain_network,
+            contract=contract,
+            root_cache=root_cache,
         )
         if not anchor_ok:
-            return {
-                "valid": False,
-                "broken_at_seq": row.seq,
-                "checked": checked,
-                "on_chain_status": "mismatch",
-                "on_chain_verified": on_chain_verified,
-                "on_chain_simulated": on_chain_simulated,
-                "on_chain_unreachable": on_chain_unreachable,
-            }
-        if anchor_state == "verified":
-            on_chain_verified += 1
-        elif anchor_state == "rpc_unreachable":
-            on_chain_unreachable += 1
-        else:
-            on_chain_simulated += 1
+            return result(False, row.seq, "mismatch")
+        counts[anchor_state] = counts.get(anchor_state, 0) + 1
+        if anchor_state == "anchor_missing":
+            if first_missing is None:
+                first_missing = row.seq
+            missing_seqs.append(row.seq)
+        elif anchor_state == "verified" and first_verified is None:
+            first_verified = row.seq
         expected_prev = row.hash
 
-    if on_chain_unreachable > 0:
+    # A missing anchor BEFORE the connected ledger's first verified anchor is
+    # what a reset node looks like. A missing anchor AFTER it cannot be a reset -
+    # that ledger was live and recording then - so it is treated as tampering:
+    # it is exactly the trace a "rewrite rows and recompute every later hash"
+    # attack leaves behind.
+    if first_verified is not None:
+        forged = [s for s in missing_seqs if s > first_verified]
+        if forged:
+            return result(False, forged[0], "mismatch")
+
+    if counts["anchor_missing"] > 0:
+        overall = "anchor_missing"
+    elif counts["rpc_unreachable"] > 0:
         overall = "rpc_unreachable"
-    elif on_chain_verified > 0:
+    elif counts["verified"] > 0:
         overall = "verified"
     else:
         overall = "simulated"
-
-    return {
-        "valid": True,
-        "broken_at_seq": None,
-        "checked": checked,
-        "on_chain_status": overall,
-        "on_chain_verified": on_chain_verified,
-        "on_chain_simulated": on_chain_simulated,
-        "on_chain_unreachable": on_chain_unreachable,
-    }
+    return result(True, None, overall)
 
 
 def verify_chain(db: Session) -> dict:

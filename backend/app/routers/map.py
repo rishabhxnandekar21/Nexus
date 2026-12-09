@@ -32,6 +32,20 @@ CITY_CENTROIDS: dict[str, tuple[float, float]] = {
     "mumbai": (19.0760, 72.8777),
     "delhi": (28.6139, 77.2090),
     "bengaluru": (12.9716, 77.5946),
+    # Added: a multi-state case registered with city "Pune" / "Jaipur" / "Indore"
+    # previously got no coordinates and was missing from the live map.
+    "pune": (18.5204, 73.8567),
+    "jaipur": (26.9124, 75.7873),
+    "indore": (22.7196, 75.8577),
+    "bhopal": (23.2599, 77.4126),
+    "nagpur": (21.1458, 79.0882),
+    "nashik": (19.9975, 73.7898),
+    "udaipur": (24.5854, 73.7125),
+    "jodhpur": (26.2389, 73.0243),
+    "hyderabad": (17.3850, 78.4867),
+    "chennai": (13.0827, 80.2707),
+    "kolkata": (22.5726, 88.3639),
+    "lucknow": (26.8467, 80.9462),
 }
 
 
@@ -61,7 +75,8 @@ def list_map_incidents(
     """Return scoped geospatial points for incidents and locations."""
     if case_id is not None or date_from is not None or date_to is not None:
         graph = build_graph(
-            db, user, center_id=case_id, depth=2, date_from=date_from, date_to=date_to
+            db, user, center_id=case_id, depth=2, date_from=date_from, date_to=date_to,
+            cap=False,  # a visibility filter, not a drawing: capping dropped real incidents
         )
         visible_ids = set(graph.nodes)
     else:

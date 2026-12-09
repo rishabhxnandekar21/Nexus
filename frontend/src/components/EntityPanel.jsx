@@ -139,7 +139,17 @@ export default function EntityPanel({ entityId, onRecentre, onSetPathEnd }) {
               const otherId = outgoing ? rel.dst_entity_id : rel.src_entity_id
               const otherName = outgoing ? rel.dst_name : rel.src_name
               return (
-                <li key={rel.id} className="text-slate-300">
+                <li
+                  key={rel.id}
+                  className={rel.confidence <= 0 ? 'text-slate-500 line-through decoration-slate-600' : 'text-slate-300'}
+                >
+                  {/* A refuted link (confidence 0) is kept as history but is not
+                      in the live graph - say so instead of listing it as current. */}
+                  {rel.confidence <= 0 && (
+                    <span className="mr-1 rounded bg-amber-900/60 px-1 text-[10px] font-medium uppercase text-amber-200 no-underline">
+                      refuted
+                    </span>
+                  )}
                   <span className="text-slate-400">
                     {outgoing ? '→' : '←'} {rel.rel_type.replace(/_/g, ' ')}
                   </span>{' '}

@@ -251,8 +251,58 @@ def run_resolution(db: Session) -> dict:
         ))
         created += 1
 
+    # Exact-identifier duplicates. The module docstring says a duplicate phone or
+    # plate "is an exact string match" - but nothing proposed those matches, so
+    # the same number arriving from two agencies (a CENTRAL_BUREAU seizure and a
+    # TELECOM CDR) stayed two unconnected nodes and the cross-agency link the
+    # whole product exists to show was silently lost. Still queued for a human.
+    for left, right, ident in _exact_identifier_pairs(db):
+        if (left, right) in existing:
+            continue
+        scored += 1
+        db.add(ResolutionCandidate(
+            entity_a_id=left, entity_b_id=right, score=1.0,
+            features={
+                "signals": [{
+                    "name": "exact_identifier", "matched": True, "weight": 1.0,
+                    "contribution": 1.0, "detail": f"identical normalised identifier {ident}",
+                }],
+                "reason": f"Same identifier ({ident}) recorded twice, possibly by different agencies.",
+                "threshold": THRESHOLD,
+            },
+            status="pending",
+        ))
+        existing.add((left, right))
+        created += 1
+
     db.flush()
     return {"pairs_scored": scored, "candidates_created": created}
+
+
+def _normalise_identifier(entity_type: str, name: str) -> str:
+    if entity_type == "phone":
+        digits = "".join(ch for ch in name if ch.isdigit())
+        return digits[-10:]  # drop a +91 / 0 prefix
+    return "".join(ch for ch in name.upper() if ch.isalnum())
+
+
+def _exact_identifier_pairs(db: Session) -> list[tuple[int, int, str]]:
+    """(older_id, newer_id, identifier) for phones/vehicles recorded twice."""
+    groups: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for ent in db.scalars(
+        select(Entity).where(
+            Entity.entity_type.in_(("phone", "vehicle")), Entity.is_deleted.is_(False)
+        )
+    ):
+        ident = _normalise_identifier(ent.entity_type, ent.name)
+        if len(ident) >= 6:
+            groups[(ent.entity_type, ident)].append(ent.id)
+    pairs = []
+    for (_, ident), members in groups.items():
+        members.sort()
+        for other in members[1:]:
+            pairs.append((members[0], other, ident))
+    return pairs
 
 
 def confirm(db: Session, user: User, candidate: ResolutionCandidate) -> dict:

@@ -1,5 +1,6 @@
 """Case-centric exploration, intake-to-closure Case Board, tasks, notes, and dossiers (F4)."""
 
+import hashlib
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,7 +9,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import detective
-from app.audit import audited, write_audit
+from app.audit import audited, compute_hash, write_audit
+from app.blockchain import verify_anchor_detailed
 from app.database import get_db
 from app.events import bus
 from app.graph import build_graph, can_see_entity, entity_scope, relationship_scope, to_cytoscape
@@ -18,6 +20,7 @@ from app.models import (
     NOTE_TYPES,
     TASK_STATUSES,
     Agency,
+    AuditLog,
     CaseFile,
     CaseNote,
     CaseTask,
@@ -554,6 +557,80 @@ def get_case_dossier(
         "generated_for": user.username,
         **detail,
     }
+
+
+@router.get("/{case_id}/files/{file_id}/verify")
+def verify_case_file(
+    case_id: int,
+    file_id: int,
+    user: User = Depends(audited("evidence_verify", "case_file")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Evidence integrity check for one attached file.
+
+    Three independent comparisons, each reported separately:
+      1. stored text vs the text hash recorded when the file was approved
+         (detects an edit to the evidence content in the database);
+      2. registered upload hash vs the hash written into the hash-chained
+         `ingest_committed` audit row (detects an edit to the file's metadata);
+      3. that audit row itself recomputes to its stored chain hash, plus its
+         Merkle/EVM anchor status.
+    """
+    _load_visible_case(db, user, case_id)
+    cf = db.get(CaseFile, file_id)
+    if cf is None or cf.case_entity_id != case_id or (user.role != "admin" and cf.agency_id != user.agency_id):
+        raise HTTPException(status_code=404, detail=f"no file {file_id} for case {case_id}")
+
+    meta = cf.metadata_json or {}
+    registered = meta.get("file_hash")
+    recorded_text_hash = meta.get("text_sha256")
+    current_text_hash = hashlib.sha256((cf.raw_text or "").encode("utf-8")).hexdigest()
+
+    stmt = select(AuditLog).where(AuditLog.action == "ingest_committed")
+    if meta.get("ingest_job_id") is not None:
+        stmt = stmt.where(AuditLog.resource_id == str(meta["ingest_job_id"]))
+    else:
+        stmt = stmt.where(AuditLog.details["filename"].astext == cf.filename)
+    audit_rows = db.scalars(stmt.order_by(AuditLog.seq.desc())).all()
+    row = audit_rows[0] if audit_rows else None
+
+    checks: dict[str, dict] = {}
+    checks["content_vs_recorded_text_hash"] = (
+        {"status": "not_recorded", "detail": "file approved before text hashing existed"}
+        if not recorded_text_hash
+        else {"status": "match" if recorded_text_hash == current_text_hash else "MISMATCH",
+              "recorded": recorded_text_hash, "current": current_text_hash}
+    )
+    if row is None:
+        checks["registered_hash_vs_audit_chain"] = {"status": "no_audit_record"}
+        checks["audit_record_integrity"] = {"status": "no_audit_record"}
+    else:
+        chained_hash = (row.details or {}).get("file_hash")
+        checks["registered_hash_vs_audit_chain"] = {
+            "status": "match" if chained_hash == registered else "MISMATCH",
+            "registered": registered, "audit_chain": chained_hash, "audit_seq": row.seq,
+        }
+        if recorded_text_hash and (row.details or {}).get("text_sha256") not in (None, recorded_text_hash):
+            checks["content_vs_recorded_text_hash"]["status"] = "MISMATCH"
+            checks["content_vs_recorded_text_hash"]["audit_chain"] = row.details.get("text_sha256")
+        recomputed = compute_hash(
+            row.seq, row.user_id, row.action, row.resource_type, row.resource_id,
+            row.timestamp, row.details, row.prev_hash,
+        )
+        _, anchor_state = verify_anchor_detailed(
+            row.hash, row.seq, row.action, row.tx_hash, row.merkle_root, row.merkle_proof, row.chain_network
+        )
+        checks["audit_record_integrity"] = {
+            "status": "match" if recomputed == row.hash else "MISMATCH",
+            "audit_seq": row.seq, "anchor_status": anchor_state, "tx_hash": row.tx_hash,
+            "chain_network": row.chain_network,
+        }
+
+    statuses = [c["status"] for c in checks.values()]
+    verdict = "tampered" if "MISMATCH" in statuses else (
+        "verified" if all(s == "match" for s in statuses) else "partially_verifiable")
+    return {"case_id": case_id, "file_id": file_id, "filename": cf.filename,
+            "verdict": verdict, "registered_sha256": registered, "checks": checks}
 
 
 @router.post("/{case_id}/detective/reconstruct")

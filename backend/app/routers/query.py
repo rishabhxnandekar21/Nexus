@@ -174,7 +174,7 @@ def investigative_chat(
 
     common_info = None
     if len(matches) >= 2 and any(k in q_lower for k in ("link", "connect", "common", "between", "root", "probab")):
-        graph = build_graph(db, user)
+        graph = build_graph(db, user, cap=False)
         common_info = analysis.connect_probability(graph, matches[0].id, matches[1].id)
 
     citations = [
@@ -230,7 +230,13 @@ def _facts(db: Session, user: User, entity: Entity) -> str:
 
     direct = list(graph.neighbors(entity.id))
     kinds = Counter(graph.nodes[n].get("entity_type") for n in direct)
-    rels = Counter(graph[entity.id][n].get("rel_type") for n in direct)
+    # Every stored relationship, not one per neighbour: a pair joined by an
+    # `owns` and four `transacted_with` links is one graph edge carrying five.
+    def _rels_of(n: int) -> list[dict]:
+        edge = graph[entity.id][n]
+        return edge.get("rels") or [edge]
+
+    rels = Counter(r.get("rel_type") for n in direct for r in _rels_of(n))
 
     starts = [graph[entity.id][n].get("valid_from") for n in direct]
     starts = sorted(d for d in starts if d)
@@ -246,6 +252,26 @@ def _facts(db: Session, user: User, entity: Entity) -> str:
     else:
         notable = []
 
+    # Name each direct link, with its confidence and evidence reference. A count
+    # alone ("1 suspect in") let the model attach two-hop phone numbers to the
+    # subject and could not say how strong or how current each link was.
+    direct_lines = []
+    for n in direct[:15]:
+        for rel in _rels_of(n):
+            conf = rel.get("confidence")
+            ended = f", ended {rel.get('valid_to')}" if rel.get("valid_to") else ""
+            ref = f", evidence: {rel.get('source_case')}" if rel.get("source_case") else ""
+            # Spell out who is the subject and who the object, from the stored
+            # direction. The old "type -> name" read the same for a payer and a payee.
+            src = rel.get("src_id", entity.id)
+            dst = rel.get("dst_id", n)
+            direct_lines.append(
+                f"{graph.nodes[src].get('name')} --{str(rel.get('rel_type', 'linked')).replace('_', ' ')}--> "
+                f"{graph.nodes[dst].get('name')} "
+                f"({graph.nodes[n].get('entity_type')} is the other party; from {rel.get('valid_from')}{ended}; "
+                f"confidence {conf}{ref})"
+            )
+
     lines = [
         f"{entity.name} is a {entity.entity_type} recorded by "
         f"{graph.nodes[entity.id].get('agency_code')}.",
@@ -253,14 +279,31 @@ def _facts(db: Session, user: User, entity: Entity) -> str:
         + ", ".join(f"{n} {k}" for k, n in kinds.most_common()) + ".",
         "Those connections are "
         + ", ".join(f"{n} {r.replace('_', ' ')}" for r, n in rels.most_common()) + ".",
+        "Direct links: " + "; ".join(direct_lines) + ".",
         f"The two-hop network around it holds {graph.number_of_nodes()} records "
         f"and {graph.number_of_edges()} links.",
     ]
     if starts:
         lines.append(f"Its connections run from {starts[0]} to {starts[-1]}.")
     if notable:
-        lines.append("The most structurally significant records nearby are "
-                     + ", ".join(notable) + ".")
+        lines.append("Records two hops away (NOT directly linked to the subject) that are "
+                     "structurally significant in this network: " + ", ".join(notable) + ".")
+
+    # Links that were refuted are excluded from the graph above; say so, so the
+    # brief neither repeats a disproved suspicion nor silently forgets it.
+    refuted = db.execute(
+        select(Relationship).where(
+            or_(Relationship.src_entity_id == entity.id, Relationship.dst_entity_id == entity.id),
+            Relationship.confidence <= 0,
+        )
+    ).scalars().all()
+    r_scope_ok = [r for r in refuted if user.role == "admin" or r.agency_id == user.agency_id]
+    if r_scope_ok:
+        names = dict(db.execute(select(Entity.id, Entity.name).where(
+            Entity.id.in_({r.src_entity_id for r in r_scope_ok} | {r.dst_entity_id for r in r_scope_ok}))).all())
+        lines.append("Previously recorded links that have since been REFUTED (confidence set to 0): "
+                     + "; ".join(f"{names.get(r.src_entity_id)} {r.rel_type.replace('_', ' ')} "
+                                 f"{names.get(r.dst_entity_id)}" for r in r_scope_ok) + ".")
     return " ".join(lines)
 
 

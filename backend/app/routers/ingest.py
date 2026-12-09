@@ -182,8 +182,8 @@ def approve_job(
             agency_id=job.agency_id,
             source_ref=item.get("source_ref") or job.filename[:100],
             is_shared=ent_shared,
-            latitude=item.get("latitude"),
-            longitude=item.get("longitude"),
+            latitude=_as_float(item.get("latitude"), None),
+            longitude=_as_float(item.get("longitude"), None),
         )
         db.add(ent)
         db.flush()
@@ -208,13 +208,19 @@ def approve_job(
                 src_entity_id=src_id,
                 dst_entity_id=dst_id,
                 rel_type=str(rel.get("rel_type") or "associated_with")[:30],
-                confidence=float(rel.get("confidence") or 0.8),
+                confidence=_confidence(rel.get("confidence")),
                 valid_from=vf,
                 source_case=job.filename[:100],
                 agency_id=job.agency_id,
             )
         )
         created_rels += 1
+
+    # Hash of the stored text, alongside the hash of the uploaded bytes. The bytes
+    # themselves are not kept, so this is what lets /cases/{id}/files/{fid}/verify
+    # detect an edit to the stored evidence text later.
+    raw_text_value = str(payload.get("raw_text") or "")
+    text_sha256 = hashlib.sha256(raw_text_value.encode("utf-8")).hexdigest()
 
     # Link all extracted entities to target_case_id & save CaseFile if provided
     if job.target_case_id is not None:
@@ -223,11 +229,13 @@ def approve_job(
                 case_entity_id=job.target_case_id,
                 filename=job.filename,
                 file_type=job.detected_format,
-                raw_text=str(payload.get("raw_text") or ""),
+                raw_text=raw_text_value,
                 metadata_json={
                     "domain": job.detected_domain,
                     "authenticity_score": job.authenticity_score,
                     "file_hash": payload.get("file_hash"),
+                    "text_sha256": text_sha256,
+                    "ingest_job_id": job.id,
                     "acknowledged_flags": decision.acknowledged_flags if decision else [],
                 },
                 agency_id=job.agency_id,
@@ -264,6 +272,8 @@ def approve_job(
             "filename": job.filename,
             "is_shared": default_shared,
             "file_hash": payload.get("file_hash"),
+            "text_sha256": text_sha256,
+            "target_case_id": job.target_case_id,
         },
     )
     db.commit()
@@ -292,6 +302,28 @@ def reject_job(
     db.commit()
     db.refresh(job)
     return _job_out(job)
+
+
+_WORD_CONFIDENCE = {"very high": 0.95, "high": 0.9, "medium": 0.7, "moderate": 0.7, "low": 0.5, "very low": 0.3}
+
+
+def _as_float(value, default):
+    """LLM-extracted payloads carry numbers as numbers, strings or words."""
+    try:
+        return float(value) if value not in (None, "") else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _confidence(value) -> float:
+    """A staged relationship's confidence, clamped to [0, 1].
+
+    The LLM extractor sometimes answers "high" instead of 0.9; float("high")
+    raised and turned the whole approval into a 500.
+    """
+    if isinstance(value, str) and value.strip().lower() in _WORD_CONFIDENCE:
+        return _WORD_CONFIDENCE[value.strip().lower()]
+    return min(1.0, max(0.0, _as_float(value, 0.8) or 0.8))
 
 
 def _job_out(job: IngestJob) -> dict:

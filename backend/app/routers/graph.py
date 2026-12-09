@@ -137,7 +137,7 @@ def get_path(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"no entity with id {entity_id}",
             )
-    return PathResponse(**shortest_path(build_graph(db, user), from_id, to_id))
+    return PathResponse(**shortest_path(build_graph(db, user, cap=False), from_id, to_id))
 
 
 @router.post("/whatif", response_model=WhatIfResponse)
@@ -153,7 +153,7 @@ def what_if(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"no entity with id {entity_id}",
             )
-    graph = build_graph(db, user)
+    graph = build_graph(db, user, cap=False)
     return WhatIfResponse(**analysis.what_if(graph, payload.remove_entity_ids))
 
 
@@ -170,7 +170,7 @@ def predict_links(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"no entity with id {entity_id}",
         )
-    graph = build_graph(db, user)
+    graph = build_graph(db, user, cap=False)
     return PredictionResponse(
         entity_id=entity_id,
         predictions=[PredictionOut(**p) for p in analysis.predict_links(graph, entity_id, k)],
@@ -193,7 +193,7 @@ def get_common_links(
     for eid in (a, b):
         if not can_see_entity(db, user, eid):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
-    graph = build_graph(db, user)
+    graph = build_graph(db, user, cap=False)
     return analysis.common_links(graph, a, b)
 
 
@@ -207,7 +207,7 @@ def post_connect_probability(
     for eid in (payload.entity_a_id, payload.entity_b_id):
         if not can_see_entity(db, user, eid):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
-    graph = build_graph(db, user)
+    graph = build_graph(db, user, cap=False)
     text_map: dict[int, str] = {}
     f_stmt = select(CaseFile).where(
         CaseFile.case_entity_id.in_([payload.entity_a_id, payload.entity_b_id])
@@ -232,5 +232,5 @@ def get_root_subgraph(
     for eid in parsed:
         if not can_see_entity(db, user, eid):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no entity with id {eid}")
-    graph = build_graph(db, user)
+    graph = build_graph(db, user, cap=False)
     return analysis.root_subgraph(graph, parsed)

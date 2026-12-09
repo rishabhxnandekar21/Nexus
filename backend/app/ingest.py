@@ -21,6 +21,10 @@ PHONE_RE = re.compile(r"(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}")
 PLATE_RE = re.compile(r"\b[A-Z]{2}[-\s]?\d{2}[-\s]?[A-Z]{1,2}[-\s]?\d{4}\b")
 FIR_RE = re.compile(r"\b(?:FIR|CASE|CR)[/-]\d{4}[/-]\d+\b", re.IGNORECASE)
 DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+KNOWN_DOMAINS = {
+    "accident_report", "police_fir", "telecom_cdr", "vehicle_registry",
+    "witness_statement", "general_intelligence", "sanctions_watch",
+}
 
 
 def parse_file(filename: str, raw_bytes: bytes) -> tuple[str, str, list[dict[str, Any]]]:
@@ -338,7 +342,13 @@ def classify_and_extract(filename: str, raw_text: str, rows: list[dict[str, Any]
             if match:
                 parsed = json.loads(match.group(0))
                 if isinstance(parsed.get("entities"), list):
-                    return str(parsed.get("domain") or domain), {
+                    # The model's free-text domain ("Criminal Investigation")
+                    # is not one of the routing domains the UI and authenticity
+                    # checks key on; keep the deterministic one unless it is.
+                    llm_domain = str(parsed.get("domain") or "").strip().lower()
+                    if llm_domain not in KNOWN_DOMAINS:
+                        llm_domain = domain
+                    return llm_domain, {
                         "entities": parsed["entities"],
                         "relationships": parsed.get("relationships") or [],
                     }

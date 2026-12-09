@@ -16,6 +16,7 @@ const NO_METRICS = { metrics: [], top_connectors: [], community_count: 0 }
 // Used only if the loaded graph carries no dated edges at all.
 const FALLBACK_SPAN = [2019, 2025]
 const DEBOUNCE_MS = 150
+const SSE_SETTLE_MS = 1500
 
 /** Holds a value back until it stops changing - the slider updates its handle
  *  every pixel, but the graph should only re-filter once you pause. */
@@ -158,19 +159,28 @@ export default function Dashboard() {
   }, [centerId, depth, includePredicted, requestKey, reloads])
 
   // Real-time SSE subscription: refresh graph/analytics whenever data changes.
+  // Events are coalesced: during an ingest or a burst of edits they arrive
+  // faster than the graph + analytics requests complete, and refetching on
+  // every one cancelled each in-flight load, leaving "Loading graph…" on
+  // screen for as long as the burst lasted. One refresh after the burst settles.
   useEffect(() => {
     const source = new EventSource('/api/events/stream')
+    let timer = null
     source.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data)
         if (msg?.type && msg.type !== 'connected') {
-          setReloads((n) => n + 1)
+          clearTimeout(timer)
+          timer = setTimeout(() => setReloads((n) => n + 1), SSE_SETTLE_MS)
         }
       } catch {
         // ignore keepalive / malformed frames
       }
     }
-    return () => source.close()
+    return () => {
+      clearTimeout(timer)
+      source.close()
+    }
   }, [])
 
   // Shortest path, whenever both ends are set. Same keyed-answer shape as the
