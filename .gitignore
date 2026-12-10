@@ -34,3 +34,6 @@ Thumbs.db
 # ---- Claude Code local state and audit evidence ----
 .claude/
 audit-output/
+
+# ---- Synthetic datasets (not pushed) ----
+synthetic_dataset/
