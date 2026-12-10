@@ -166,6 +166,21 @@ class RelationshipCreate(BaseModel):
     source_case: str | None = None
 
 
+class RelationshipUpdate(BaseModel):
+    """PATCH /entities/relationships/{id}: revise a link as evidence changes.
+
+    Nothing is deleted. A refuted link is kept with confidence 0 and a closed
+    validity window; `reason` is required so every revision carries its
+    justification into the audit chain, which holds the before/after history.
+    """
+
+    rel_type: str | None = Field(default=None, min_length=1, max_length=30)
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    valid_from: date | None = None
+    valid_to: date | None = None
+    reason: str = Field(min_length=3, max_length=500)
+
+
 # --------------------------------------------------------------------------
 # Graph  -  GET /api/graph
 #
@@ -438,6 +453,9 @@ class VerifyResponse(BaseModel):
     on_chain_verified: int = 0
     on_chain_simulated: int = 0
     on_chain_unreachable: int = 0
+    # Rows whose Merkle root is not on the connected ledger (e.g. Hardhat reset).
+    on_chain_anchor_missing: int = 0
+    first_anchor_missing_seq: int | None = None
 
 
 # --------------------------------------------------------------------------

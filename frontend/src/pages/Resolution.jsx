@@ -105,7 +105,7 @@ function Candidate({ candidate, onAction, busy }) {
             onClick={() => setConfirming(true)}
             className="rounded bg-emerald-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            Confirm — same person
+            {candidate.entity_a.entity_type === 'person' ? 'Confirm — same person' : `Confirm — same ${candidate.entity_a.entity_type}`}
           </button>
           <button
             type="button"
@@ -113,7 +113,7 @@ function Candidate({ candidate, onAction, busy }) {
             onClick={() => onAction(candidate.id, 'reject')}
             className="rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-700 disabled:opacity-50"
           >
-            Reject — different people
+            {candidate.entity_a.entity_type === 'person' ? 'Reject — different people' : 'Reject — different records'}
           </button>
         </div>
       )}

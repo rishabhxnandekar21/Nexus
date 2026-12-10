@@ -306,6 +306,23 @@ def connect_probability(
     return {"probability": prob, "factors": factors, "common": common}
 
 
+def _directed_edge(graph: nx.Graph, u: int, v: int) -> dict:
+    """One graph edge as {src, dst, ...} in the direction it was recorded in.
+
+    keep_edges holds (min, max) id pairs, which say nothing about direction; the
+    stored src/dst live on the edge itself (see build_graph).
+    """
+    attrs = graph.edges[u, v]
+    src, dst = attrs.get("src_id", u), attrs.get("dst_id", v)
+    return {
+        "src": src,
+        "dst": dst,
+        "src_name": graph.nodes[src].get("name", str(src)),
+        "dst_name": graph.nodes[dst].get("name", str(dst)),
+        "rel_type": attrs.get("rel_type", ""),
+    }
+
+
 def root_subgraph(graph: nx.Graph, entity_ids: list[int]) -> dict:
     """Minimal connecting subgraph (Steiner-tree / path union) across 2-5 entities."""
     targets = [eid for eid in dict.fromkeys(entity_ids) if graph.has_node(eid)]
@@ -333,14 +350,5 @@ def root_subgraph(graph: nx.Graph, entity_ids: list[int]) -> dict:
         "intermediary_names": [graph.nodes[n].get("name", str(n)) for n in intermediaries],
         "node_ids": sorted(keep_nodes),
         "node_names": [graph.nodes[n].get("name", str(n)) for n in sorted(keep_nodes)],
-        "edges": [
-            {
-                "src": u,
-                "dst": v,
-                "src_name": graph.nodes[u].get("name", str(u)),
-                "dst_name": graph.nodes[v].get("name", str(v)),
-                "rel_type": graph.edges[u, v].get("rel_type", ""),
-            }
-            for u, v in sorted(keep_edges)
-        ],
+        "edges": [_directed_edge(graph, u, v) for u, v in sorted(keep_edges)],
     }

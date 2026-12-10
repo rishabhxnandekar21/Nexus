@@ -59,8 +59,14 @@ def build_graph(
     date_from: date | None = None,
     date_to: date | None = None,
     types: Sequence[str] | None = None,
+    cap: bool = True,
 ) -> nx.Graph:
     """An undirected NetworkX graph of everything this user is allowed to see.
+
+    `cap` trims to NODE_CAP for drawing. Callers that compute over the network
+    (shortest path, what-if, link prediction, common links) pass cap=False:
+    trimming by degree silently dropped low-degree nodes, so a path that exists
+    in the data came back "not found" once the database outgrew the cap.
 
     Scoping, which is the whole of demo criterion S2:
       * an admin sees every entity and every relationship
@@ -108,9 +114,26 @@ def build_graph(
     for rel, agency_code in relationships:
         # Parallel edges collapse onto one for simple-graph centrality, but we
         # accumulate weight and evidence_count so multiplicity is never lost.
+        #
+        # nx.Graph is undirected: graph.edges() yields (u, v) in node-insertion
+        # order, NOT in the stored src -> dst order, and has_edge() is true for
+        # either order. So the direction and the type of every relationship are
+        # kept in `rels` (and src_id/dst_id for the first one). Anything that
+        # needs to say who did what to whom reads those, never the (u, v) tuple.
+        detail = {
+            "id": rel.id,
+            "src_id": rel.src_entity_id,
+            "dst_id": rel.dst_entity_id,
+            "rel_type": rel.rel_type,
+            "confidence": rel.confidence,
+            "valid_from": rel.valid_from,
+            "valid_to": rel.valid_to,
+            "source_case": rel.source_case,
+        }
         if graph.has_edge(rel.src_entity_id, rel.dst_entity_id):
             edge = graph[rel.src_entity_id][rel.dst_entity_id]
             edge["rel_ids"].append(rel.id)
+            edge["rels"].append(detail)
             edge["weight"] += rel.weight
             edge["evidence_count"] += rel.evidence_count
             continue
@@ -119,6 +142,9 @@ def build_graph(
             rel.dst_entity_id,
             id=rel.id,
             rel_ids=[rel.id],
+            rels=[detail],
+            src_id=rel.src_entity_id,
+            dst_id=rel.dst_entity_id,
             rel_type=rel.rel_type,
             confidence=rel.confidence,
             weight=rel.weight,
@@ -133,7 +159,7 @@ def build_graph(
     if center_id is not None:
         graph = _around(graph, center_id, depth)
 
-    truncated = graph.number_of_nodes() > NODE_CAP
+    truncated = cap and graph.number_of_nodes() > NODE_CAP
     if truncated:
         graph = _cap(graph, center_id)
 
@@ -171,6 +197,11 @@ def _visible_relationships(
     scope = relationship_scope(user)
     if scope is not None:
         stmt = stmt.where(scope)
+
+    # A refuted link (revised to confidence 0 via PATCH /entities/relationships)
+    # stays in the table and in the entity panel as history, but must not keep
+    # shaping the live graph, centrality, what-if or the LLM's case context.
+    stmt = stmt.where(Relationship.confidence > 0)
 
     # Overlap: the relationship was active at some point inside [from, to].
     if date_to is not None:
@@ -256,8 +287,10 @@ def to_cytoscape(graph: nx.Graph) -> dict:
         {
             "data": {
                 "id": f"e{attrs['id']}",
-                "source": str(src),
-                "target": str(dst),
+                # Stored direction, not the (src, dst) tuple of an undirected
+                # graph: the canvas draws an arrowhead at `target`.
+                "source": str(attrs.get("src_id", src)),
+                "target": str(attrs.get("dst_id", dst)),
                 "label": attrs["rel_type"],
                 "rel_type": attrs["rel_type"],
                 "confidence": attrs["confidence"],

@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.audit import audited
+from app.audit import audited, write_audit
 from app.database import get_db
 from app.events import bus
 from app.graph import can_see_entity, entity_scope, relationship_scope
@@ -21,6 +21,7 @@ from app.schemas import (
     EntityUpdate,
     RelationshipCreate,
     RelationshipOut,
+    RelationshipUpdate,
 )
 
 router = APIRouter(prefix="/api/entities", tags=["entities"])
@@ -265,6 +266,68 @@ def create_relationship(
     dst = db.get(Entity, rel.dst_entity_id)
     agency = db.get(Agency, rel.agency_id)
     bus.publish("relationship_created", {"relationship_id": rel.id})
+    return RelationshipOut(
+        id=rel.id,
+        src_entity_id=rel.src_entity_id,
+        src_name=src.name if src else str(rel.src_entity_id),
+        dst_entity_id=rel.dst_entity_id,
+        dst_name=dst.name if dst else str(rel.dst_entity_id),
+        rel_type=rel.rel_type,
+        confidence=rel.confidence,
+        valid_from=rel.valid_from,
+        valid_to=rel.valid_to,
+        source_case=rel.source_case,
+        agency_code=agency.code if agency else "?",
+    )
+
+
+def _rel_snapshot(rel: Relationship) -> dict:
+    return {
+        "src_entity_id": rel.src_entity_id,
+        "dst_entity_id": rel.dst_entity_id,
+        "rel_type": rel.rel_type,
+        "confidence": rel.confidence,
+        "valid_from": rel.valid_from.isoformat() if rel.valid_from else None,
+        "valid_to": rel.valid_to.isoformat() if rel.valid_to else None,
+        "source_case": rel.source_case,
+    }
+
+
+@router.patch("/relationships/{relationship_id}", response_model=RelationshipOut)
+def update_relationship(
+    relationship_id: int,
+    payload: RelationshipUpdate,
+    user: User = Depends(audited("update", "relationship")),
+    db: Session = Depends(get_db),
+) -> RelationshipOut:
+    """Revise a link when evidence changes: refute a suspicion (confidence 0,
+    closed window), re-date an ownership, correct a type.
+
+    Nothing is deleted. The previous values and the reason go into the
+    hash-chained audit log, so the investigation keeps the history of what was
+    believed and when it changed.
+    """
+    rel = db.get(Relationship, relationship_id)
+    # Same 404 for "missing" and "another agency's edge" - see get_entity.
+    if rel is None or (user.role != "admin" and rel.agency_id != user.agency_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no relationship with id {relationship_id}")
+    before = _rel_snapshot(rel)
+    for field in ("rel_type", "confidence", "valid_from", "valid_to"):
+        val = getattr(payload, field)
+        if val is not None:
+            setattr(rel, field, val)
+    if rel.valid_to is not None and rel.valid_to < rel.valid_from:
+        raise HTTPException(status_code=422, detail="valid_to cannot be earlier than valid_from")
+    write_audit(
+        db, user, "relationship_revised", "relationship", str(rel.id),
+        {"before": before, "after": _rel_snapshot(rel), "reason": payload.reason},
+    )
+    db.commit()
+    db.refresh(rel)
+    src = db.get(Entity, rel.src_entity_id)
+    dst = db.get(Entity, rel.dst_entity_id)
+    agency = db.get(Agency, rel.agency_id)
+    bus.publish("relationship_updated", {"relationship_id": rel.id})
     return RelationshipOut(
         id=rel.id,
         src_entity_id=rel.src_entity_id,

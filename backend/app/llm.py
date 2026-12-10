@@ -47,7 +47,9 @@ Return ONLY a JSON object, no prose and no code fence, with these keys:
   interpretation string, one sentence restating the question as you read it
 
 Omit a filter by using null or an empty list. Do not invent values outside the
-lists above. Do not write SQL. The data covers 2019 to 2025.
+lists above. Do not write SQL. Set date_from / date_to ONLY when the question
+itself names a time period; otherwise leave both null (records are added
+continuously, so a guessed range silently hides current data).
 """
 
 
@@ -123,7 +125,9 @@ def _call_gemini(prompt: str) -> str:
 
     genai.configure(api_key=settings.llm_api_key)
     model = genai.GenerativeModel(settings.llm_model)
-    return model.generate_content(prompt).text
+    # Bounded: without a timeout a stalled API call held the request (and the
+    # investigator's screen) open indefinitely instead of reaching the fallbacks.
+    return model.generate_content(prompt, request_options={"timeout": 45}).text
 
 
 def _parse_json(text: str) -> dict:

@@ -25,6 +25,11 @@ from app.models import (
 )
 from app.routers.map import resolve_coords
 
+# How much of the case the narrative hands to the model. Sized for a real case
+# (dozens of links) while staying a small prompt.
+MAX_EVENTS = 60
+MAX_NOTES = 5
+
 
 def _rank_file_snippets(files: list[CaseFile], query: str | None, limit: int = 4) -> list[dict]:
     chunks: list[dict] = []
@@ -62,6 +67,43 @@ def _rank_file_snippets(files: list[CaseFile], query: str | None, limit: int = 4
         return [{**c, "score": float(s)} for s, c in scored[:limit]]
 
 
+def timeline_events_from_graph(graph) -> list[dict[str, Any]]:
+    """One dated event per stored relationship, in its stored src -> dst direction.
+
+    graph.edges() on the undirected NetworkX graph yields (u, v) in node-insertion
+    order, which is not the direction the relationship was recorded in, and a pair
+    joined by several relationships is a single edge. Both facts used to reach the
+    LLM as-is (on the final audit dataset 48 of 71 events named the wrong subject
+    and object, e.g. a payee as the payer). `rels` on each edge keeps every
+    relationship with its own direction, type, confidence and dates.
+    """
+    events: list[dict[str, Any]] = []
+    for u, v, attrs in graph.edges(data=True):
+        rels = attrs.get("rels") or [{
+            "id": attrs.get("id"), "src_id": u, "dst_id": v, "rel_type": attrs.get("rel_type"),
+            "confidence": attrs.get("confidence"), "valid_from": attrs.get("valid_from"),
+            "valid_to": attrs.get("valid_to"), "source_case": attrs.get("source_case"),
+        }]
+        for rel in rels:
+            src, dst = rel["src_id"], rel["dst_id"]
+            events.append(
+                {
+                    "date": str(rel.get("valid_from") or ""),
+                    "rel_id": rel.get("id"),
+                    "src_id": src,
+                    "src_name": graph.nodes[src].get("name", str(src)),
+                    "rel_type": rel.get("rel_type") or "linked_to",
+                    "dst_id": dst,
+                    "dst_name": graph.nodes[dst].get("name", str(dst)),
+                    "source_case": rel.get("source_case"),
+                    "confidence": 1.0 if rel.get("confidence") is None else rel["confidence"],
+                    "valid_to": str(rel.get("valid_to") or "") or None,
+                }
+            )
+    events.sort(key=lambda e: e["date"])
+    return events
+
+
 def assemble_case_context(db: Session, user: User, case_id: int, query: str | None = None) -> dict[str, Any]:
     """Build agency-scoped case context across graph, files, notes, tasks, and pending queues."""
     case_entity = db.get(Entity, case_id)
@@ -71,21 +113,7 @@ def assemble_case_context(db: Session, user: User, case_id: int, query: str | No
     wf = db.scalar(select(CaseWorkflow).where(CaseWorkflow.case_entity_id == case_id))
     graph = build_graph(db, user, center_id=case_id, depth=2)
 
-    timeline_events: list[dict] = []
-    for u, v, attrs in graph.edges(data=True):
-        timeline_events.append(
-            {
-                "date": str(attrs.get("valid_from") or ""),
-                "src_id": u,
-                "src_name": graph.nodes[u].get("name", str(u)),
-                "rel_type": attrs.get("rel_type", "linked_to"),
-                "dst_id": v,
-                "dst_name": graph.nodes[v].get("name", str(v)),
-                "source_case": attrs.get("source_case"),
-                "confidence": attrs.get("confidence", 1.0),
-            }
-        )
-    timeline_events.sort(key=lambda e: e["date"])
+    timeline_events = timeline_events_from_graph(graph)
 
     file_stmt = select(CaseFile).where(CaseFile.case_entity_id == case_id).order_by(CaseFile.created_at.desc())
     if user.role != "admin":
@@ -160,13 +188,20 @@ def _deterministic_narrative(ctx: dict[str, Any]) -> str:
         f"(priority: {wf.priority if wf else 'medium'}) with {graph.number_of_nodes()} linked entities and {graph.number_of_edges()} visible relationships."
     ]
     if events:
-        lines.append("Chronological reconstruction:")
-        for ev in events[:10]:
+        # Previously only the 10 EARLIEST events were included, so as a case grew
+        # every newer piece of evidence silently fell out of the AI's context.
+        # Keep the most recent MAX_EVENTS (still printed oldest-first).
+        shown = events[-MAX_EVENTS:]
+        lines.append("Chronological reconstruction"
+                     + (f" (most recent {len(shown)} of {len(events)} links):" if len(events) > len(shown) else ":"))
+        for ev in shown:
             lines.append(
                 f"- {ev['date']}: {ev['src_name']} ([Entity #{ev['src_id']}]) {ev['rel_type'].replace('_', ' ')} "
                 f"{ev['dst_name']} ([Entity #{ev['dst_id']}])"
                 + (f" via {ev['source_case']}" if ev.get("source_case") else "")
-                + "."
+                + f" [confidence {ev.get('confidence')}"
+                + (f", ended {ev['valid_to']}" if ev.get("valid_to") else "")
+                + "]."
             )
     else:
         lines.append("No dated relationship records are linked inside your agency scope yet.")
@@ -174,7 +209,11 @@ def _deterministic_narrative(ctx: dict[str, Any]) -> str:
     if files:
         lines.append("Attached documentary evidence: " + ", ".join(f"[File: {f.filename}]" for f in files[:6]) + ".")
     if notes:
-        lines.append(f"Latest investigator note: \"{notes[0].content[:180]}\"")
+        # Notes carry the investigator's decisions (a disproved theory, a cleared
+        # suspect). One note was not enough for the AI to follow a revision.
+        lines.append("Investigator notes, newest first:")
+        for n in notes[:MAX_NOTES]:
+            lines.append(f"- ({n.note_type}, {n.created_at:%Y-%m-%d}) \"{n.content[:400]}\"")
     return "\n".join(lines)
 
 

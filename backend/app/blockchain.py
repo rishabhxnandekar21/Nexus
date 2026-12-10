@@ -128,6 +128,45 @@ def anchor_audit_hash(row_hash: str, seq: int, action: str) -> tuple[str, int, s
     return (tx_hash, blk, net, root, proofs[0])
 
 
+_BATCHES_ABI = {
+    "inputs": [{"internalType": "bytes32", "name": "", "type": "bytes32"}],
+    "name": "batches",
+    "outputs": [
+        {"internalType": "bytes32", "name": "merkleRoot", "type": "bytes32"},
+        {"internalType": "uint256", "name": "fromSeq", "type": "uint256"},
+        {"internalType": "uint256", "name": "toSeq", "type": "uint256"},
+        {"internalType": "string", "name": "agencySummary", "type": "string"},
+        {"internalType": "uint256", "name": "timestamp", "type": "uint256"},
+        {"internalType": "address", "name": "submitter", "type": "address"},
+    ],
+    "stateMutability": "view",
+    "type": "function",
+}
+
+UNREACHABLE = "unreachable"
+
+
+def open_contract():
+    """One RPC connection + contract handle for a whole verification pass.
+
+    Returns the contract, or UNREACHABLE. Building a new Web3 client per audit
+    row made a full verify cost one connection (and, with the node down, one
+    2 s timeout) per row.
+    """
+    rpc_url, contract_addr = _contract_config()
+    if not rpc_url or not contract_addr:
+        return UNREACHABLE
+    try:
+        from web3 import Web3  # type: ignore
+
+        w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 2}))
+        if not w3.is_connected():
+            return UNREACHABLE
+        return w3.eth.contract(address=contract_addr, abi=[*_ABI, _BATCHES_ABI])
+    except Exception:
+        return UNREACHABLE
+
+
 def verify_anchor_detailed(
     row_hash: str,
     seq: int,
@@ -136,11 +175,26 @@ def verify_anchor_detailed(
     merkle_root: str | None = None,
     merkle_proof: list[str] | None = None,
     chain_network: str | None = None,
+    contract=None,
+    root_cache: dict | None = None,
 ) -> tuple[bool, str]:
     """Verify local Merkle proof and, when EVM-anchored, query the smart contract.
 
     Returns (is_consistent, status) where status is one of:
-    'verified', 'simulated', 'rpc_unreachable', or 'mismatch'.
+    'verified', 'simulated', 'rpc_unreachable', 'anchor_missing' or 'mismatch'.
+
+    'anchor_missing' means the row's Merkle proof is internally consistent but
+    its root is not recorded on the ledger we are connected to - what a reset
+    Hardhat node looks like. It is reported, never silently passed, but it is
+    not proof that this row was edited, so it is kept apart from 'mismatch'
+    (which is reserved for a proof that does not compute, or a root the ledger
+    holds that rejects this leaf).
+
+    `contract` lets a caller verifying many rows reuse one connection
+    (see open_contract); when omitted a connection is opened for this row.
+    `root_cache` (root -> status) lets the five rows of a Merkle batch share one
+    on-chain lookup: every leaf's proof is still checked locally above with the
+    same sorted-pair SHA-256 the contract uses.
     """
     if merkle_root:
         if not verify_merkle_proof(row_hash, merkle_proof or [], merkle_root):
@@ -153,24 +207,33 @@ def verify_anchor_detailed(
         return True, "simulated"
 
     if merkle_root and stored_tx_hash:
-        rpc_url, contract_addr = _contract_config()
-        if not rpc_url or not contract_addr:
+        if contract is None:
+            contract = open_contract()
+        if contract == UNREACHABLE:
             return True, "rpc_unreachable"
+        if root_cache is not None and merkle_root in root_cache:
+            cached = root_cache[merkle_root]
+            return cached != "mismatch", cached
         try:
-            from web3 import Web3  # type: ignore
-
-            w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 2}))
-            if not w3.is_connected():
-                return True, "rpc_unreachable"
-            contract = w3.eth.contract(address=contract_addr, abi=_ABI)
+            root_b = bytes.fromhex(merkle_root)
+            # The contract's verifyMerkleProof returns false for a root it has
+            # never recorded, so a true answer already proves the anchor exists.
+            # Only a false answer needs the second lookup to tell a missing root
+            # (reset ledger) from a rejected proof: one RPC per batch, not two.
             on_chain_ok = contract.functions.verifyMerkleProof(
-                bytes.fromhex(merkle_root),
+                root_b,
                 bytes.fromhex(row_hash),
                 [bytes.fromhex(p) for p in (merkle_proof or [])],
             ).call()
-            if on_chain_ok is False:
-                return False, "mismatch"
-            return True, "verified"
+            if on_chain_ok:
+                state = "verified"
+            elif int(contract.functions.batches(root_b).call()[4]) == 0:
+                state = "anchor_missing"
+            else:
+                state = "mismatch"
+            if root_cache is not None:
+                root_cache[merkle_root] = state
+            return state != "mismatch", state
         except Exception:
             return True, "rpc_unreachable"
 
