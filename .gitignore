@@ -30,3 +30,7 @@ backend/data/*.csv
 # ---- OS ----
 .DS_Store
 Thumbs.db
+
+# ---- Claude Code local state and audit evidence ----
+.claude/
+audit-output/
